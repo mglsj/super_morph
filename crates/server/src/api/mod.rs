@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod auth;
+pub mod builds;
 pub mod profiles;
 pub mod sources;
 
@@ -16,7 +17,7 @@ use axum::{
 use axum_extra::extract::CookieJar;
 
 use crate::{
-    AppState,
+    AppState, apk_files,
     auth::{Admin, SESSION_COOKIE, session_admin},
     error::ApiError,
     option_files,
@@ -60,6 +61,23 @@ pub fn router() -> Router<AppState> {
             post(profiles::upload_option_file).layer(DefaultBodyLimit::max(option_files::MAX_BYTES + 64 * 1024)),
         )
         .route("/option-files/{id}", delete(profiles::delete_option_file))
+        .route(
+            "/apps/{id}/apks",
+            get(builds::list_apks)
+                .post(builds::upload_apk)
+                .layer(DefaultBodyLimit::max(apk_files::MAX_BYTES as usize + 64 * 1024)),
+        )
+        .route("/apks/{id}", delete(builds::delete_apk))
+        .route("/profiles/{id}/build", post(builds::start))
+        .route("/builds", get(builds::list))
+        .route("/builds/{id}", get(builds::get).delete(builds::delete))
+        .route("/builds/{id}/log", get(builds::log))
+        .route("/builds/{id}/apk", get(builds::artifact))
+        .route("/builds/{id}/rebuild", post(builds::rebuild))
+        .route("/builds/{id}/cancel", post(builds::cancel))
+        .route("/events", get(builds::events))
+        .route("/keystore", get(builds::keystore))
+        .route("/public/downloads", get(builds::downloads))
         .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn(csrf_guard))
 }

@@ -1,7 +1,12 @@
+import type { ApkFileView } from './gen/ApkFileView.js';
 import type { AppView } from './gen/AppView.js';
 import type { AvailablePackage } from './gen/AvailablePackage.js';
+import type { BuildFilter } from './gen/BuildFilter.js';
+import type { BuildView } from './gen/BuildView.js';
 import type { BundleView } from './gen/BundleView.js';
 import type { Credentials } from './gen/Credentials.js';
+import type { Download } from './gen/Download.js';
+import type { KeystoreStatus } from './gen/KeystoreStatus.js';
 import type { Me } from './gen/Me.js';
 import type { NewApp } from './gen/NewApp.js';
 import type { NewProfile } from './gen/NewProfile.js';
@@ -26,12 +31,19 @@ export class ApiError extends Error {
 }
 
 type Fetch = typeof fetch;
+
+/** Header every non-GET request needs (the server's CSRF guard). */
+const CSRF_HEADER = 'x-supermorph-csrf';
+
+/** The error for a failed response with body `data`. */
+const failure = (status: number, statusText: string, data: { error?: string } | null) =>
+	new ApiError(status, data?.error ?? statusText);
 /** Body of endpoints that only confirm success. */
 type OkResponse = { ok: boolean };
 
 async function request<T>(fetchFn: Fetch, method: string, path: string, body?: unknown): Promise<T> {
 	const headers: Record<string, string> = {};
-	if (method !== 'GET') headers['x-supermorph-csrf'] = '1';
+	if (method !== 'GET') headers[CSRF_HEADER] = '1';
 	const isForm = body instanceof FormData;
 	if (body !== undefined && !isForm) headers['content-type'] = 'application/json';
 	const res = await fetchFn(`/api${path}`, {
@@ -41,7 +53,7 @@ async function request<T>(fetchFn: Fetch, method: string, path: string, body?: u
 		body: body === undefined ? undefined : isForm ? body : JSON.stringify(body)
 	});
 	const data = await res.json().catch(() => null);
-	if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText);
+	if (!res.ok) throw failure(res.status, res.statusText, data);
 	return data as T;
 }
 
@@ -83,8 +95,58 @@ export const api = (fetchFn: Fetch = fetch) => ({
 		form.append('file', file);
 		return request<OptionFileView>(fetchFn, 'POST', `/profiles/${profileId}/option-files`, form);
 	},
-	deleteOptionFile: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/option-files/${id}`)
+	deleteOptionFile: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/option-files/${id}`),
+
+	apks: (appId: number) => request<ApkFileView[]>(fetchFn, 'GET', `/apps/${appId}/apks`),
+	deleteApk: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/apks/${id}`),
+
+	builds: (filter: BuildFilter = {}) => request<BuildView[]>(fetchFn, 'GET', `/builds${query(filter)}`),
+	build: (id: number) => request<BuildView>(fetchFn, 'GET', `/builds/${id}`),
+	buildLog: (id: number) => request<string[]>(fetchFn, 'GET', `/builds/${id}/log`),
+	startBuild: (profileId: number, apkFileId?: number) =>
+		request<BuildView>(fetchFn, 'POST', `/profiles/${profileId}/build`, { apk_file_id: apkFileId }),
+	rebuild: (id: number) => request<BuildView>(fetchFn, 'POST', `/builds/${id}/rebuild`),
+	cancelBuild: (id: number) => request<BuildView>(fetchFn, 'POST', `/builds/${id}/cancel`),
+	deleteBuild: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/builds/${id}`),
+	keystore: () => request<KeystoreStatus>(fetchFn, 'GET', '/keystore'),
+
+	downloads: () => request<Download[]>(fetchFn, 'GET', '/public/downloads')
 });
+
+/** `?a=1&b=2` from the defined values, or `''`. */
+function query(params: Record<string, string | number | undefined>): string {
+	const q = new URLSearchParams();
+	for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+	const s = q.toString();
+	return s ? `?${s}` : '';
+}
+
+/**
+ * Uploads an APK with progress (fetch can't report upload progress).
+ * `onProgress` gets 0..1.
+ */
+export function uploadApk(appId: number, file: File, onProgress: (p: number) => void): Promise<ApkFileView> {
+	return new Promise((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', `/api/apps/${appId}/apks`);
+		xhr.setRequestHeader(CSRF_HEADER, '1');
+		xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+		xhr.onload = () => {
+			let data: { error?: string } | null = null;
+			try {
+				data = JSON.parse(xhr.responseText);
+			} catch {
+				/* not JSON */
+			}
+			if (xhr.status >= 200 && xhr.status < 300) resolve(data as ApkFileView);
+			else reject(failure(xhr.status, xhr.statusText, data));
+		};
+		xhr.onerror = () => reject(new ApiError(0, 'the upload failed; check the connection'));
+		const form = new FormData();
+		form.append('file', file);
+		xhr.send(form);
+	});
+}
 
 /** Message for a caught error. */
 export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));

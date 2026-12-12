@@ -19,6 +19,12 @@ pub struct Config {
     pub desktop_jar: Option<PathBuf>,
     /// Optional GitHub token, to avoid the 60 requests/hour anonymous limit.
     pub github_token: Option<String>,
+    /// Java heap for a build (`-Xmx`), e.g. `2g`.
+    pub java_memory: String,
+    /// Longest a build may run before it is stopped.
+    pub build_timeout: std::time::Duration,
+    /// Password for a newly generated APK signing keystore; random when unset.
+    pub keystore_password: Option<String>,
 }
 
 fn env_opt(key: &str) -> Option<String> {
@@ -42,6 +48,18 @@ impl Config {
                 .into(),
             desktop_jar: env_opt("MORPHE_DESKTOP_JAR").map(Into::into),
             github_token: env_opt("GITHUB_TOKEN"),
+            java_memory: env_opt("JAVA_MEMORY").unwrap_or_else(|| "2g".into()),
+            build_timeout: std::time::Duration::from_secs(
+                env_opt("BUILD_TIMEOUT_MINUTES")
+                    .map(|m| {
+                        m.parse::<u64>()
+                            .map_err(|e| anyhow::anyhow!("invalid BUILD_TIMEOUT_MINUTES: {e}"))
+                    })
+                    .transpose()?
+                    .unwrap_or(30)
+                    * 60,
+            ),
+            keystore_password: env_opt("KEYSTORE_PASSWORD"),
         })
     }
 
@@ -56,6 +74,9 @@ impl Config {
             java_bin: "java".into(),
             desktop_jar: None,
             github_token: None,
+            java_memory: "1g".into(),
+            build_timeout: std::time::Duration::from_secs(60),
+            keystore_password: None,
         }
     }
 
@@ -69,6 +90,11 @@ impl Config {
 
     pub fn tools_dir(&self) -> PathBuf {
         self.data_dir.join("tools")
+    }
+
+    /// Working directories of running builds.
+    pub fn builds_dir(&self) -> PathBuf {
+        self.data_dir.join("work")
     }
 
     /// Scratch space for downloads in progress.

@@ -46,6 +46,7 @@ async fn main() -> anyhow::Result<()> {
             {
                 tracing::info!("created admin account from environment");
             }
+            state.start_worker();
             let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
             tracing::info!("listening on http://{}", listener.local_addr()?);
             axum::serve(listener, app::router(state))

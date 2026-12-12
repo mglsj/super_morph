@@ -10,13 +10,20 @@
 	import ProfileSettings from '#lib/components/apps/profile-settings.svelte';
 	import NewProfileDialog from '#lib/components/apps/new-profile-dialog.svelte';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
+	import ApkFiles from '#lib/components/apps/apk-files.svelte';
+	import BuildList from '#lib/components/builds/build-list.svelte';
+	import type { ApkFileView } from '#lib/api/gen/ApkFileView.js';
+	import type { BuildView } from '#lib/api/gen/BuildView.js';
 	import { api } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
 	import { plural } from '#lib/format.js';
 	import { selectionStats } from '#lib/selection.js';
+	import { isActive } from '#lib/builds.js';
+	import { _RECENT } from './+page.js';
 	import type { ProfileView } from '#lib/api/gen/ProfileView.js';
 	import type { ProfileSelection } from '#lib/api/gen/ProfileSelection.js';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import Hammer from '@lucide/svelte/icons/hammer';
 	import ListChecks from '@lucide/svelte/icons/list-checks';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
@@ -24,11 +31,26 @@
 	let { data } = $props();
 
 	let selections = $state<ProfileSelection[]>([]);
+	let apks = $state<ApkFileView[]>([]);
+	let builds = $state<BuildView[]>([]);
 	let tab = $state('');
 	$effect.pre(() => {
 		selections = data.selections;
+		apks = data.apks;
+		builds = data.builds;
 		tab = String(data.profileId ?? '');
 	});
+	const targets = $derived([
+		...new Set(selections.map((s) => s.target_version).filter((v): v is string => v !== null))
+	]);
+	let starting = $state<number | null>(null);
+
+	async function build(s: ProfileSelection) {
+		starting = s.profile.id;
+		const b = await withToast(() => api().startBuild(s.profile.id), 'Build queued');
+		if (b) builds = [b, ...builds.filter((x) => x.id !== b.id)];
+		starting = null;
+	}
 
 	let deleteApp = $state(false);
 	let deleteProfile = $state<ProfileView | null>(null);
@@ -81,7 +103,7 @@
 		<ConfirmDialog
 			bind:open={deleteApp}
 			title="Remove {data.app.name}?"
-			description="Its profiles, patch selections and uploaded option files are deleted. Built APKs are kept until step 4's cleanup."
+			description="Its profiles, patch selections, uploaded APKs and option files, and builds are deleted."
 			confirm="Remove app"
 			destructive
 			{busy}
@@ -128,7 +150,13 @@
 								<TriangleAlert class="size-3" /> Needs review
 							</Badge>
 						{/if}
-						<Button href="/apps/{data.app.id}/profiles/{s.profile.id}">Choose patches</Button>
+						<Button variant="outline" href="/apps/{data.app.id}/profiles/{s.profile.id}">Choose patches</Button>
+						<Button
+							disabled={starting === s.profile.id || builds.some((b) => b.profile_id === s.profile.id && isActive(b.status))}
+							onclick={() => build(s)}
+						>
+							<Hammer class="size-4" /> Build
+						</Button>
 					</Card.Content>
 					{#if c.missingBundles.length}
 						<Card.Footer class="text-muted-foreground border-t text-sm">
@@ -175,12 +203,22 @@
 			</Tabs.Content>
 		{/each}
 	</Tabs.Root>
+
+	<ApkFiles appId={data.app.id} bind:files={apks} {targets} />
+
+	<section class="grid gap-3">
+		<div class="flex items-center justify-between">
+			<h2 class="text-lg font-semibold tracking-tight">Recent builds</h2>
+			<Button variant="ghost" size="sm" href="/builds?app={data.app.id}">All builds</Button>
+		</div>
+		<BuildList bind:builds filter={{ app_id: data.app.id, limit: _RECENT }} showApp={false} />
+	</section>
 </div>
 
 <ConfirmDialog
 	bind:open={deleteProfileOpen}
 	title="Delete profile {deleteProfile?.name}?"
-	description="Its patch selection, options and uploaded files are deleted."
+	description="Its patch selection, options, uploaded files and builds are deleted."
 	confirm="Delete profile"
 	destructive
 	{busy}

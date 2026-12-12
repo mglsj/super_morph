@@ -14,6 +14,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api", api::router())
+        .route("/dl/{id}/{name}", get(api::builds::download_file))
         .fallback_service(spa)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -13,6 +13,7 @@
 	import Settings from '@lucide/svelte/icons/settings';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import SunMoon from '@lucide/svelte/icons/sun-moon';
+	import Download from '@lucide/svelte/icons/download';
 
 	let { data, children } = $props();
 
@@ -56,6 +57,14 @@
 				</a>
 			{/each}
 		</nav>
+		<a
+			href="/downloads"
+			target="_blank"
+			class="text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground mt-4 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+		>
+			<Download class="size-4" />
+			Public downloads
+		</a>
 		<div class="mt-auto flex items-center justify-between gap-2 border-t px-2 pt-3">
 			<span class="text-muted-foreground truncate text-sm">{data.me.username}</span>
 			<div class="flex">

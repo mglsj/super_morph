@@ -1,5 +1,9 @@
 package app.supermorph.helper;
 
+import app.morphe.engine.apk.ApkInspectionResult;
+import app.morphe.engine.apk.ApkInspector;
+import app.morphe.engine.apk.BundleFormats;
+import app.morphe.patcher.apk.ApkSigner;
 import app.morphe.patcher.patch.AppTarget;
 import app.morphe.patcher.patch.ColorOption;
 import app.morphe.patcher.patch.Compatibility;
@@ -23,6 +27,12 @@ import kotlin.reflect.KType;
 import kotlin.reflect.KTypeProjection;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.security.MessageDigest;
+import java.security.cert.X509Certificate;
+import java.util.Date;
+import java.util.HexFormat;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -34,11 +44,15 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Reads a Morphe patch bundle (.mpp) with the patcher inside morphe-desktop
- * and prints its metadata as JSON on stdout. Run with the desktop jar on the
- * classpath so the metadata always comes from the patcher that builds.
+ * Reads Morphe patch bundles and APKs with the code inside morphe-desktop
+ * and prints JSON on stdout. Run with the desktop jar on the classpath so
+ * the answers always come from the patcher that builds.
  *
- * <pre>java -cp morphe-desktop-all.jar:supermorph-helper.jar app.supermorph.helper.Main dump patches.mpp</pre>
+ * <pre>
+ * java -cp morphe-desktop-all.jar:supermorph-helper.jar app.supermorph.helper.Main dump patches.mpp
+ * java -cp morphe-desktop-all.jar:supermorph-helper.jar app.supermorph.helper.Main inspect app.apk
+ * SUPERMORPH_KEYSTORE_PASSWORD=… java -cp … app.supermorph.helper.Main new-keystore out.keystore Alias
+ * </pre>
  *
  * Exit codes: 0 ok, 1 failure (message on stderr), 2 usage.
  */
@@ -47,21 +61,73 @@ public final class Main {
     static final int SCHEMA = 1;
 
     public static void main(String[] args) {
-        if (args.length != 2 || !args[0].equals("dump")) {
-            System.err.println("usage: dump <bundle.mpp>");
+        boolean ok = switch (args.length > 0 ? args[0] : "") {
+            case "dump", "inspect" -> args.length == 2;
+            case "new-keystore" -> args.length == 3;
+            default -> false;
+        };
+        if (!ok) {
+            System.err.println("usage: dump <bundle.mpp> | inspect <app.apk|apkm|xapk|apks> | new-keystore <out> <alias>");
             System.exit(2);
         }
         // Patch loading may log to stdout; keep stdout for our JSON only.
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         System.setOut(System.err);
         try {
-            File bundle = new File(args[1]);
-            if (!bundle.isFile()) throw new IllegalArgumentException("not a file: " + bundle);
-            out.println(Json.write(dump(bundle)));
+            File file = new File(args[1]);
+            Map<String, Object> result;
+            if (args[0].equals("new-keystore")) {
+                result = newKeystore(file, args[2], System.getenv("SUPERMORPH_KEYSTORE_PASSWORD"));
+            } else {
+                if (!file.isFile()) throw new IllegalArgumentException("not a file: " + file);
+                result = args[0].equals("dump") ? dump(file) : inspect(file);
+            }
+            out.println(Json.write(result));
         } catch (Throwable t) {
             System.err.println("error: " + t);
             System.exit(1);
         }
+    }
+
+    /**
+     * Writes a new signing keystore in the format morphe-desktop reads (its
+     * own signer makes it), with one entry protected by the store password.
+     */
+    static Map<String, Object> newKeystore(File out, String alias, String password) throws Exception {
+        if (password == null || password.isEmpty()) throw new IllegalArgumentException("SUPERMORPH_KEYSTORE_PASSWORD is not set");
+        if (out.exists()) throw new IllegalArgumentException("already exists: " + out);
+        // Android only checks validity at install time; make it outlive the app.
+        Date validUntil = new Date(System.currentTimeMillis() + 100L * 365 * 24 * 3600 * 1000);
+        ApkSigner.PrivateKeyCertificatePair pair = ApkSigner.INSTANCE.newPrivateKeyCertificatePair(alias, validUntil);
+        try (OutputStream os = new FileOutputStream(out)) {
+            ApkSigner.INSTANCE.writeKeyStore(os, password, Map.of(alias, pair));
+        }
+        X509Certificate cert = pair.getCertificate();
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("schema", SCHEMA);
+        root.put("certificateSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())));
+        root.put("subject", cert.getSubjectX500Principal().getName());
+        root.put("notAfter", cert.getNotAfter().getTime() / 1000);
+        return root;
+    }
+
+    /** Package, version and architectures of an APK or split-APK bundle. */
+    static Map<String, Object> inspect(File apk) {
+        if (!BundleFormats.INSTANCE.isApkOrBundle(apk)) {
+            throw new IllegalArgumentException("not one of " + BundleFormats.INSTANCE.getSUPPORTED_EXTENSIONS());
+        }
+        ApkInspectionResult r = ApkInspector.INSTANCE.inspect(apk);
+        if (r == null) throw new IllegalArgumentException("could not read " + apk.getName() + " as an Android app");
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("schema", SCHEMA);
+        root.put("packageName", r.getPackageName());
+        root.put("versionName", r.getVersionName());
+        root.put("versionCode", r.getVersionCode());
+        root.put("minSdk", r.getMinSdkVersion());
+        root.put("label", r.getApplicationLabel());
+        root.put("architectures", r.getArchitectures().stream().sorted().toList());
+        root.put("isBundle", r.isBundle());
+        return root;
     }
 
     static Map<String, Object> dump(File bundle) {

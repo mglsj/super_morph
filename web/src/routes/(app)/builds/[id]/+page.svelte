@@ -1,0 +1,212 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
+	import BuildStatus from '#lib/components/builds/build-status.svelte';
+	import { api } from '#lib/api/client.js';
+	import { buildDuration, downloadUrl, formatDuration, isActive } from '#lib/builds.js';
+	import { onServerEvent } from '#lib/events.js';
+	import { formatBytes, plural, timeAgo } from '#lib/format.js';
+	import { withToast } from '#lib/toast.js';
+	import type { BuildView } from '#lib/api/gen/BuildView.js';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import Download from '@lucide/svelte/icons/download';
+	import RotateCw from '@lucide/svelte/icons/rotate-cw';
+	import Square from '@lucide/svelte/icons/square';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
+
+	let { data } = $props();
+
+	let build = $state<BuildView>(null!);
+	let log = $state<string[]>([]);
+	$effect.pre(() => {
+		build = data.build;
+		log = data.log;
+	});
+
+	let now = $state(Date.now());
+	$effect(() => {
+		if (build.status !== 'running') return;
+		const t = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(t);
+	});
+
+	async function refresh() {
+		const [b, l] = await Promise.all([api().build(build.id), api().buildLog(build.id)]);
+		build = b;
+		log = l;
+	}
+
+	$effect(() => {
+		const id = build.id;
+		return onServerEvent((e) => {
+			if (e.type === 'lagged') refresh();
+			else if (e.id !== id) return;
+			else if (e.type === 'build') refresh();
+			else if (e.index === log.length) log.push(e.line);
+			else if (e.index > log.length) refresh();
+		});
+	});
+
+	// Follow the log while the reader is at its end.
+	let logBox = $state<HTMLElement>();
+	let follow = $state(true);
+	$effect(() => {
+		void log.length;
+		if (follow && logBox) logBox.scrollTop = logBox.scrollHeight;
+	});
+
+	const duration = $derived(buildDuration(build, now));
+	const url = $derived(downloadUrl(build));
+	let deleteOpen = $state(false);
+	let busy = $state(false);
+
+	async function rebuild() {
+		const b = await withToast(() => api().rebuild(build.id), 'Rebuild queued');
+		if (b) await goto(`/builds/${b.id}`);
+	}
+
+	async function remove() {
+		busy = true;
+		if (await withToast(() => api().deleteBuild(build.id), 'Build deleted')) await goto('/builds');
+		busy = false;
+	}
+</script>
+
+<div class="mx-auto grid max-w-5xl gap-6">
+	<a href="/builds" class="text-muted-foreground hover:text-foreground flex w-fit items-center gap-1 text-sm">
+		<ArrowLeft class="size-4" /> Builds
+	</a>
+
+	<div class="flex flex-wrap items-center gap-3">
+		<div class="min-w-0 flex-1">
+			<h1 class="flex items-center gap-3 text-2xl font-semibold tracking-tight">
+				Build #{build.id}
+				<BuildStatus status={build.status} />
+			</h1>
+			<p class="text-muted-foreground text-sm">
+				<a class="hover:underline" href="/apps/{build.app_id}?profile={build.profile_id}">
+					{build.app_name} · {build.profile_name}
+				</a>
+				· queued {timeAgo(build.queued_at, now)}
+				{#if build.trigger !== 'manual'}· {build.trigger}{/if}
+			</p>
+		</div>
+		{#if url}
+			<Button href={url} download><Download class="size-4" /> Download</Button>
+		{/if}
+		{#if isActive(build.status)}
+			<Button variant="outline" onclick={() => withToast(() => api().cancelBuild(build.id))}>
+				<Square class="size-4" /> Cancel
+			</Button>
+		{:else}
+			<Button variant="outline" onclick={rebuild}><RotateCw class="size-4" /> Rebuild</Button>
+			<Button variant="ghost" size="icon" aria-label="Delete build" onclick={() => (deleteOpen = true)}>
+				<Trash2 class="size-4" />
+			</Button>
+		{/if}
+	</div>
+
+	{#if build.error}
+		<div class="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
+			{build.error}
+		</div>
+	{/if}
+
+	<Card.Root>
+		<Card.Content>
+			<dl class="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+				<div>
+					<dt class="text-muted-foreground">App version</dt>
+					<dd class="font-medium">{build.app_version ?? '—'}</dd>
+				</div>
+				<div>
+					<dt class="text-muted-foreground">Patch bundles</dt>
+					<dd class="font-medium">
+						{build.plan?.bundles.map((b) => `${b.source_name} ${b.version}`).join(', ') || '—'}
+					</dd>
+				</div>
+				<div>
+					<dt class="text-muted-foreground">morphe-desktop</dt>
+					<dd class="font-medium">{build.tool_version ?? '—'}</dd>
+				</div>
+				<div>
+					<dt class="text-muted-foreground">Architectures</dt>
+					<dd class="font-medium">{build.plan ? (build.plan.abis?.join(', ') ?? 'all') : '—'}</dd>
+				</div>
+				<div>
+					<dt class="text-muted-foreground">Duration</dt>
+					<dd class="font-medium">{duration === null ? '—' : formatDuration(duration)}</dd>
+				</div>
+				<div>
+					<dt class="text-muted-foreground">Output</dt>
+					<dd class="font-medium">
+						{#if build.size !== null}{formatBytes(build.size)}{:else}—{/if}
+					</dd>
+				</div>
+				{#if build.sha256}
+					<div class="sm:col-span-2 lg:col-span-3">
+						<dt class="text-muted-foreground">SHA-256</dt>
+						<dd class="font-mono text-xs break-all">{build.sha256}</dd>
+					</div>
+				{/if}
+			</dl>
+		</Card.Content>
+	</Card.Root>
+
+	{#if build.plan}
+		{@const applied = new Set(build.report?.applied_patches ?? [])}
+		<Card.Root>
+			<Card.Header>
+				<Card.Title>{plural(build.plan.patches.length, 'patch', 'patches')}</Card.Title>
+				{#if build.plan.force}<Card.Description>Forced: version checks were skipped.</Card.Description>{/if}
+			</Card.Header>
+			<Card.Content class="grid gap-2 text-sm">
+				{#each build.plan.patches as p (p.source_id + p.name)}
+					{@const opts = Object.entries(p.options)}
+					<div>
+						<div class="flex items-center gap-2 font-medium">
+							{p.name}
+							{#if build.report && !applied.has(p.name)}<Badge variant="destructive">not applied</Badge>{/if}
+						</div>
+						{#if opts.length}
+							<div class="text-muted-foreground font-mono text-xs">
+								{opts.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join('  ')}
+							</div>
+						{/if}
+					</div>
+				{/each}
+				{#if build.plan.skipped.length}
+					<p class="text-muted-foreground border-t pt-2">
+						Skipped, not made for {build.app_version}: {build.plan.skipped.join(', ')}
+					</p>
+				{/if}
+			</Card.Content>
+		</Card.Root>
+	{/if}
+
+	<section class="grid gap-2">
+		<h2 class="text-lg font-semibold tracking-tight">Log</h2>
+		<pre
+			bind:this={logBox}
+			onscroll={(e) => {
+				const el = e.currentTarget;
+				follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+			}}
+			class="bg-muted/50 max-h-[32rem] overflow-auto rounded-lg border p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap">{#if log.length === 0}<span
+					class="text-muted-foreground">{build.status === 'queued' ? 'Waiting for the build to start…' : 'No log.'}</span
+				>{:else}{log.join('\n')}{/if}</pre>
+	</section>
+</div>
+
+<ConfirmDialog
+	bind:open={deleteOpen}
+	title="Delete build #{build.id}?"
+	description="The patched APK and its log are deleted."
+	confirm="Delete build"
+	destructive
+	{busy}
+	onconfirm={remove}
+/>

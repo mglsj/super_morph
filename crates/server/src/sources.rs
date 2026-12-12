@@ -492,13 +492,29 @@ pub struct PinnedBundle {
     pub enabled: bool,
     pub tag: String,
     pub version: String,
+    pub sha256: String,
+    /// Where the .mpp file is stored.
+    pub file_key: String,
     pub meta: Arc<BundleMetadata>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PinnedRow {
+    source_id: i64,
+    source_name: String,
+    enabled: bool,
+    bundle_id: i64,
+    tag: String,
+    version: String,
+    sha256: String,
+    file_key: String,
 }
 
 /// Every source that has its pinned bundle downloaded, official first.
 pub async fn pinned_bundles(state: &AppState) -> Result<Vec<PinnedBundle>> {
-    let rows: Vec<(i64, String, bool, i64, String, String, String)> = sqlx::query_as(
-        "SELECT s.id, s.name, s.enabled, b.id, b.tag, b.version, b.sha256 FROM patch_source s
+    let rows: Vec<PinnedRow> = sqlx::query_as(
+        "SELECT s.id AS source_id, s.name AS source_name, s.enabled, b.id AS bundle_id, b.tag, b.version, b.sha256,
+                b.file_key FROM patch_source s
          JOIN bundle b ON b.source_id = s.id AND b.tag = s.pinned_tag
          ORDER BY s.official DESC, s.name COLLATE NOCASE",
     )
@@ -509,9 +525,19 @@ pub async fn pinned_bundles(state: &AppState) -> Result<Vec<PinnedBundle>> {
         .bundle_cache
         .lock()
         .unwrap()
-        .retain(|sha, _| rows.iter().any(|r| &r.6 == sha));
+        .retain(|sha, _| rows.iter().any(|r| &r.sha256 == sha));
     let mut out = Vec::with_capacity(rows.len());
-    for (source_id, source_name, enabled, bundle_id, tag, version, sha256) in rows {
+    for PinnedRow {
+        source_id,
+        source_name,
+        enabled,
+        bundle_id,
+        tag,
+        version,
+        sha256,
+        file_key,
+    } in rows
+    {
         let cached = state.bundle_cache.lock().unwrap().get(&sha256).cloned();
         let meta = match cached {
             Some(m) => m,
@@ -523,7 +549,7 @@ pub async fn pinned_bundles(state: &AppState) -> Result<Vec<PinnedBundle>> {
                 let meta: BundleMetadata =
                     serde_json::from_str(&json).context("stored bundle metadata is unreadable")?;
                 let meta = Arc::new(meta);
-                state.bundle_cache.lock().unwrap().insert(sha256, meta.clone());
+                state.bundle_cache.lock().unwrap().insert(sha256.clone(), meta.clone());
                 meta
             }
         };
@@ -533,6 +559,8 @@ pub async fn pinned_bundles(state: &AppState) -> Result<Vec<PinnedBundle>> {
             enabled,
             tag,
             version,
+            sha256,
+            file_key,
             meta,
         });
     }

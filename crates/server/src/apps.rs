@@ -7,7 +7,7 @@ use sqlx::{FromRow, SqlitePool};
 use ts_rs::TS;
 
 use crate::{
-    AppState,
+    AppState, apk_files, builds,
     error::{ApiError, ApiResult},
     metadata::package_summaries,
     option_files,
@@ -223,11 +223,19 @@ pub async fn delete(state: &AppState, id: i64) -> Result<()> {
     .bind(id)
     .fetch_all(&state.db)
     .await?;
+    let profile_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM profile WHERE app_id = ?")
+        .bind(id)
+        .fetch_all(&state.db)
+        .await?;
+    let builds = builds::ProfileBuilds::of(&state.db, &profile_ids).await?;
+    let apks = apk_files::keys_for_app(&state.db, id).await?;
     sqlx::query("DELETE FROM app WHERE id = ?")
         .bind(id)
         .execute(&state.db)
         .await?;
     option_files::delete_unreferenced(state, keys).await;
+    builds.remove(state).await;
+    builds::delete_files(state, apks).await;
     Ok(())
 }
 

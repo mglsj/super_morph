@@ -10,7 +10,7 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 use ts_rs::TS;
 
 use crate::{
-    AppState, apps,
+    AppState, apps, builds,
     error::{ApiError, ApiResult},
     option_files,
     selection::rules::remap_markers,
@@ -35,6 +35,16 @@ pub enum Abi {
 
 impl Abi {
     pub const ALL: [Abi; 4] = [Abi::Arm64V8a, Abi::ArmeabiV7a, Abi::X86_64, Abi::X86];
+
+    /// The name Android and morphe-desktop use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Abi::Arm64V8a => "arm64-v8a",
+            Abi::ArmeabiV7a => "armeabi-v7a",
+            Abi::X86_64 => "x86_64",
+            Abi::X86 => "x86",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, TS)]
@@ -337,6 +347,7 @@ pub async fn delete(state: &AppState, id: i64) -> Result<()> {
         .bind(id)
         .fetch_all(&state.db)
         .await?;
+    let builds = builds::ProfileBuilds::of(&state.db, &[id]).await?;
     // One statement, so two concurrent deletes can't remove both of the last two.
     let res = sqlx::query("DELETE FROM profile WHERE id = ? AND (SELECT COUNT(*) FROM profile WHERE app_id = ?) > 1")
         .bind(id)
@@ -347,5 +358,6 @@ pub async fn delete(state: &AppState, id: i64) -> Result<()> {
         return Err(ApiError::Conflict("an app keeps at least one profile"));
     }
     option_files::delete_unreferenced(state, keys).await;
+    builds.remove(state).await;
     Ok(())
 }

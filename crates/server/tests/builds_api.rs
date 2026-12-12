@@ -1,0 +1,520 @@
+//! APK uploads, the build queue and public downloads.
+
+mod common;
+
+use std::io::Write;
+
+use axum::http::StatusCode;
+use common::{TestApp, YOUTUBE, apk, option, spawn, yt_patch};
+use serde_json::{Value, json};
+
+/// Logged-in app with a pinned official bundle, YouTube added and its
+/// recommended version (20.1.0) uploaded.
+async fn ready(patches: Value) -> (TestApp, String, i64, i64) {
+    let t = spawn().await;
+    let c = t.setup().await;
+    t.official_bundle(&c, "v1", patches).await;
+    let r = t
+        .call("POST", "/api/apps", Some(json!({"package_name": YOUTUBE})), Some(&c))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let app = r.body["id"].as_i64().unwrap();
+    let profile = r.body["profiles"][0]["id"].as_i64().unwrap();
+    let up = t
+        .upload(&format!("/api/apps/{app}/apks"), "yt.apk", &apk(YOUTUBE, "20.1.0"), &c)
+        .await;
+    assert_eq!(up.status, StatusCode::OK, "{:?}", up.body);
+    (t, c, app, profile)
+}
+
+async fn build(t: &TestApp, c: &str, profile: i64, body: Option<Value>) -> Value {
+    let r = t
+        .call("POST", &format!("/api/profiles/{profile}/build"), body, Some(c))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    t.wait_build(r.body["id"].as_i64().unwrap(), c).await
+}
+
+fn patches() -> Value {
+    json!([
+        yt_patch("Hide ads", true, json!([option("mode", "String", json!("all"), None)])),
+        yt_patch("Theme", false, json!([])),
+    ])
+}
+
+#[tokio::test]
+async fn uploads_must_be_the_apps_package() {
+    let (t, c, app, _) = ready(patches()).await;
+    let path = format!("/api/apps/{app}/apks");
+
+    let r = t.upload(&path, "other.apk", &apk("com.example.other", "1.0"), &c).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.body["error"].as_str().unwrap().contains("com.example.other"),
+        "{:?}",
+        r.body
+    );
+    let r = t.upload(&path, "notes.txt", b"hello", &c).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = t.upload(&path, "broken.apk", b"not json", &c).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = t.upload(&path, "again.apk", &apk(YOUTUBE, "20.1.0"), &c).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "the same file twice");
+
+    let r = t.upload(&path, "newer.apkm", &apk(YOUTUBE, "20.2.0"), &c).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let list = t.call("GET", &path, None, Some(&c)).await;
+    let versions: Vec<&str> = list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(versions, ["20.2.0", "20.1.0"], "newest first");
+    assert_eq!(list.body[1]["architectures"], json!(["arm64-v8a", "x86"]));
+
+    let id = list.body[0]["id"].as_i64().unwrap();
+    assert_eq!(
+        t.call("DELETE", &format!("/api/apks/{id}"), None, Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        t.call("GET", &path, None, Some(&c))
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn builds_the_target_version_and_serves_it() {
+    let (t, c, _, p) = ready(patches()).await;
+    let save = json!({"sources": [{"source_id": 1, "bundle_version": "v1", "selected": ["Hide ads"],
+        "options": {"Hide ads": {"mode": "some"}}}]});
+    assert_eq!(
+        t.call("PUT", &format!("/api/profiles/{p}/selection"), Some(save), Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        t.call("GET", "/api/keystore", None, Some(&c)).await.body["apk"],
+        Value::Null
+    );
+
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "succeeded", "{b:?}");
+    assert_eq!(b["app_version"], "20.1.0");
+    assert_eq!(b["tool_version"], "9.9.9");
+    assert_eq!(b["trigger"], "manual");
+    assert_eq!(b["report"]["applied_patches"], json!(["Hide ads"]));
+    assert_eq!(b["plan"]["patches"][0]["options"], json!({"mode": "some"}));
+    assert_eq!(b["plan"]["bundles"][0]["version"], "v1");
+    let name = b["artifact_name"].as_str().unwrap().to_string();
+    assert_eq!(name, "YouTube-20.1.0-Default.apk");
+
+    {
+        let runs = t.tool.runs.lock().unwrap();
+        let run = &runs[0];
+        assert_eq!(
+            run.options[0]["patches"],
+            json!({"Hide ads": {"enabled": true, "options": {"mode": "some"}}, "Theme": {"enabled": false, "options": {}}})
+        );
+        assert_eq!(run.keep_abis, None, "all ABIs are kept by default");
+        assert!(!run.force);
+        assert_eq!(run.bundles, 1);
+    }
+    let ks = t.call("GET", "/api/keystore", None, Some(&c)).await;
+    assert_eq!(ks.body["apk"]["alias"], "SuperMorph");
+
+    let log = t
+        .call("GET", &format!("/api/builds/{}/log", b["id"]), None, Some(&c))
+        .await;
+    let log: Vec<&str> = log
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert!(log.contains(&"INFO: patching"), "{log:?}");
+
+    // Public, without a session.
+    let d = t.call("GET", "/api/public/downloads", None, None).await;
+    assert_eq!(d.status, StatusCode::OK);
+    assert_eq!(d.body[0]["file_name"], name);
+    let url = d.body[0]["url"].as_str().unwrap().to_string();
+    let (status, headers, bytes) = t.get_raw(&url).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut expected = apk(YOUTUBE, "20.1.0");
+    expected.extend_from_slice(b"+patched");
+    assert_eq!(bytes, expected);
+    assert_eq!(headers["content-type"], "application/vnd.android.package-archive");
+    assert_eq!(d.body[0]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        t.get_raw(&format!("/dl/{}/other.apk", b["id"])).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // A rebuild signs with the same keystore.
+    let r = t
+        .call("POST", &format!("/api/builds/{}/rebuild", b["id"]), None, Some(&c))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let again = t.wait_build(r.body["id"].as_i64().unwrap(), &c).await;
+    assert_eq!(again["status"], "succeeded");
+    assert_eq!(again["trigger"], "rebuild");
+    {
+        let runs = t.tool.runs.lock().unwrap();
+        assert_eq!(runs[0].keystore, runs[1].keystore);
+        assert_eq!(runs[0].password.len(), 48, "random password");
+    }
+
+    let list = t
+        .call("GET", &format!("/api/builds?profile_id={p}"), None, Some(&c))
+        .await;
+    assert_eq!(list.body.as_array().unwrap().len(), 2);
+    assert_eq!(list.body[0]["id"], again["id"], "newest first");
+    let d = t.call("GET", "/api/public/downloads", None, None).await;
+    assert_eq!(d.body.as_array().unwrap().len(), 1, "only the latest build per profile");
+    assert_eq!(d.body[0]["build_id"], again["id"]);
+
+    // Older builds are no longer public, but the admin can still fetch them.
+    assert_eq!(t.get_raw(&url).await.0, StatusCode::NOT_FOUND);
+    let admin_url = format!("/api/builds/{}/apk", b["id"]);
+    assert_eq!(t.get_raw(&admin_url).await.0, StatusCode::UNAUTHORIZED);
+    let (status, _, bytes) = t.get_raw_as(&admin_url, &c).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, expected);
+    assert_eq!(again["plan"]["apk_name"], "yt.apk");
+
+    // A disabled profile is not public.
+    let off = json!({"enabled": false});
+    t.call("PATCH", &format!("/api/profiles/{p}"), Some(off), Some(&c))
+        .await;
+    assert_eq!(t.call("GET", "/api/public/downloads", None, None).await.body, json!([]));
+}
+
+#[tokio::test]
+async fn experimental_versions_need_the_profile_setting() {
+    // yt_patch lists 20.2.0 as experimental.
+    let (t, c, app, p) = ready(patches()).await;
+    let up = t
+        .upload(&format!("/api/apps/{app}/apks"), "new.apk", &apk(YOUTUBE, "20.2.0"), &c)
+        .await;
+    let req = json!({"apk_file_id": up.body["id"]});
+    let b = build(&t, &c, p, Some(req.clone())).await;
+    assert_eq!(b["status"], "failed");
+    assert_eq!(b["plan"], Value::Null);
+    let log = t
+        .call("GET", &format!("/api/builds/{}/log", b["id"]), None, Some(&c))
+        .await;
+    assert!(log.body.to_string().contains("experimental"), "{:?}", log.body);
+
+    let allow = json!({"allow_experimental": true});
+    assert_eq!(
+        t.call("PATCH", &format!("/api/profiles/{p}"), Some(allow), Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let b = build(&t, &c, p, Some(req)).await;
+    assert_eq!(b["status"], "succeeded", "{b:?}");
+    assert_eq!(b["report"]["applied_patches"], json!(["Hide ads"]));
+}
+
+#[tokio::test]
+async fn rebuild_needs_the_same_apk() {
+    let (t, c, app, p) = ready(patches()).await;
+    let b = build(&t, &c, p, None).await;
+    let apks = t.call("GET", &format!("/api/apps/{app}/apks"), None, Some(&c)).await;
+    let id = apks.body[0]["id"].as_i64().unwrap();
+    assert_eq!(
+        t.call("DELETE", &format!("/api/apks/{id}"), None, Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let r = t
+        .call("POST", &format!("/api/builds/{}/rebuild", b["id"]), None, Some(&c))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.body["error"], "the APK this build used has been deleted");
+}
+
+#[tokio::test]
+async fn needs_an_apk_of_the_target_version() {
+    let (t, c, app, p) = ready(patches()).await;
+    let pin = json!({"version_mode": "pinned", "pinned_version": "20.2.0", "allow_experimental": true});
+    assert_eq!(
+        t.call("PATCH", &format!("/api/profiles/{p}"), Some(pin), Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "failed");
+    assert_eq!(b["error"], "no APK of version 20.2.0 has been uploaded");
+
+    t.upload(&format!("/api/apps/{app}/apks"), "yt.apk", &apk(YOUTUBE, "20.2.0"), &c)
+        .await;
+    assert_eq!(build(&t, &c, p, None).await["status"], "succeeded");
+}
+
+#[tokio::test]
+async fn skips_patches_for_other_versions_unless_forced() {
+    let (t, c, app, p) = ready(json!([
+        yt_patch("Hide ads", true, json!([])),
+        {"name": "Anywhere", "description": null, "default": true, "category": null,
+         "compatiblePackages": null, "dependencies": [], "options": []}
+    ]))
+    .await;
+    let up = t
+        .upload(&format!("/api/apps/{app}/apks"), "old.apk", &apk(YOUTUBE, "19.0.0"), &c)
+        .await;
+    let old = json!({"apk_file_id": up.body["id"]});
+
+    let b = build(&t, &c, p, Some(old.clone())).await;
+    assert_eq!(b["status"], "succeeded", "{b:?}");
+    assert_eq!(b["app_version"], "19.0.0");
+    assert_eq!(b["plan"]["skipped"], json!(["Hide ads"]));
+    assert_eq!(b["report"]["applied_patches"], json!(["Anywhere"]));
+
+    let force = json!({"allow_force": true, "abis": ["arm64-v8a"]});
+    assert_eq!(
+        t.call("PATCH", &format!("/api/profiles/{p}"), Some(force), Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let b = build(&t, &c, p, Some(old)).await;
+    assert_eq!(b["status"], "succeeded", "{b:?}");
+    assert_eq!(b["plan"]["skipped"], json!([]));
+    let runs = t.tool.runs.lock().unwrap();
+    assert!(runs[1].force);
+    assert_eq!(runs[1].keep_abis, Some(vec!["arm64-v8a".to_string()]));
+}
+
+#[tokio::test]
+async fn reports_failures() {
+    let (t, c, app, p) = ready(patches()).await;
+    let bad = json!({"packageName": YOUTUBE, "versionName": "20.1.0", "fail": "Signing failed: bad key"});
+    let up = t
+        .upload(
+            &format!("/api/apps/{app}/apks"),
+            "bad.apk",
+            bad.to_string().as_bytes(),
+            &c,
+        )
+        .await;
+    let b = build(&t, &c, p, Some(json!({"apk_file_id": up.body["id"]}))).await;
+    assert_eq!(b["status"], "failed");
+    assert_eq!(b["error"], "Signing failed: bad key");
+    assert_eq!(b["report"]["failure_reason"], "Signing failed: bad key");
+    assert_eq!(b["artifact_name"], Value::Null);
+    assert_eq!(t.call("GET", "/api/public/downloads", None, None).await.body, json!([]));
+
+    // Nothing selected that applies.
+    let none = json!({"sources": [{"source_id": 1, "bundle_version": "v1", "selected": [], "options": {}}]});
+    t.call("PUT", &format!("/api/profiles/{p}/selection"), Some(none), Some(&c))
+        .await;
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["error"], "none of the selected patches applies to version 20.1.0");
+}
+
+#[tokio::test]
+async fn required_options_must_be_set() {
+    let (t, c, _, p) = ready(json!([yt_patch(
+        "Rename",
+        true,
+        json!([{"key": "name", "title": "Name", "description": null, "required": true, "type": "String",
+            "default": null, "values": null, "kind": null}])
+    )]))
+    .await;
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "failed");
+    assert_eq!(b["error"], "set the required options of: Rename");
+}
+
+#[tokio::test]
+async fn cancels_queued_and_running_builds() {
+    let (t, c, app, p) = ready(patches()).await;
+    let hang = json!({"packageName": YOUTUBE, "versionName": "20.1.0", "hang": true});
+    let up = t
+        .upload(
+            &format!("/api/apps/{app}/apks"),
+            "hang.apk",
+            hang.to_string().as_bytes(),
+            &c,
+        )
+        .await;
+    let r = t
+        .call(
+            "POST",
+            &format!("/api/profiles/{p}/build"),
+            Some(json!({"apk_file_id": up.body["id"]})),
+            Some(&c),
+        )
+        .await;
+    let id = r.body["id"].as_i64().unwrap();
+
+    let again = t
+        .call("POST", &format!("/api/profiles/{p}/build"), None, Some(&c))
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "one active build per profile");
+    let in_use = t
+        .call("DELETE", &format!("/api/apks/{}", up.body["id"]), None, Some(&c))
+        .await;
+    assert_eq!(in_use.status, StatusCode::CONFLICT, "the build uses the APK");
+
+    for _ in 0..200 {
+        if !t.tool.runs.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let r = t
+        .call("POST", &format!("/api/builds/{id}/cancel"), None, Some(&c))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let b = t.wait_build(id, &c).await;
+    assert_eq!(b["status"], "cancelled");
+    assert_eq!(b["error"], Value::Null);
+    let r = t
+        .call("POST", &format!("/api/builds/{id}/cancel"), None, Some(&c))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+
+    assert_eq!(
+        t.call("DELETE", &format!("/api/builds/{id}"), None, Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        t.call("GET", &format!("/api/builds/{id}"), None, Some(&c)).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn passes_option_files_as_local_paths() {
+    let (t, c, _, p) = ready(json!([yt_patch(
+        "Custom branding",
+        true,
+        json!([
+            {"key": "icon", "title": "Icon", "description": null, "required": false, "type": "String",
+             "default": null, "values": null, "kind": "Image", "allowedExtensions": ["png"]},
+            {"key": "res", "title": "Resources", "description": null, "required": false, "type": "String",
+             "default": null, "values": null, "kind": "Folder"}
+        ])
+    )]))
+    .await;
+    let icon = t
+        .upload(&format!("/api/profiles/{p}/option-files"), "icon.png", b"PNGDATA", &c)
+        .await;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("mipmap/icon.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"XMLDATA").unwrap();
+    let zip = zip.finish().unwrap().into_inner();
+    let folder = t
+        .upload(&format!("/api/profiles/{p}/option-files"), "res.zip", &zip, &c)
+        .await;
+    assert_eq!(folder.status, StatusCode::OK, "{:?}", folder.body);
+
+    let save = json!({"sources": [{"source_id": 1, "bundle_version": "v1", "selected": ["Custom branding"],
+        "options": {"Custom branding": {"icon": icon.body["marker"], "res": folder.body["marker"]}}}]});
+    assert_eq!(
+        t.call("PUT", &format!("/api/profiles/{p}/selection"), Some(save), Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "succeeded", "{b:?}");
+    assert_eq!(
+        b["plan"]["patches"][0]["options"]["icon"], icon.body["marker"],
+        "the plan keeps markers"
+    );
+
+    let runs = t.tool.runs.lock().unwrap();
+    let opts = &runs[0].options[0]["patches"]["Custom branding"]["options"];
+    let icon_path = opts["icon"].as_str().unwrap();
+    let res_path = opts["res"].as_str().unwrap();
+    assert!(icon_path.ends_with("icon.png"), "{icon_path}");
+    assert_eq!(runs[0].files[icon_path], b"PNGDATA");
+    assert_eq!(runs[0].files[res_path], b"XMLDATA", "the zip is unpacked into a folder");
+}
+
+#[tokio::test]
+async fn deleting_a_profile_removes_its_builds() {
+    let (t, c, app, p) = ready(patches()).await;
+    let b = build(&t, &c, p, None).await;
+    let other = t
+        .call(
+            "POST",
+            &format!("/api/apps/{app}/profiles"),
+            Some(json!({"name": "Second"})),
+            Some(&c),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::OK, "{:?}", other.body);
+    assert_eq!(
+        t.call("DELETE", &format!("/api/profiles/{p}"), None, Some(&c))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        t.call("GET", &format!("/api/builds/{}", b["id"]), None, Some(&c))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let url = format!("/dl/{}/{}", b["id"], b["artifact_name"].as_str().unwrap());
+    assert_eq!(t.get_raw(&url).await.0, StatusCode::NOT_FOUND);
+    let files = t.state.config.files_dir().join("builds");
+    let left: Vec<_> = walk(&files);
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|e| {
+            if e.path().is_dir() {
+                walk(&e.path())
+            } else {
+                vec![e.path()]
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn build_routes_need_a_session() {
+    let (t, _, _, p) = ready(patches()).await;
+    for (method, path) in [
+        ("POST", format!("/api/profiles/{p}/build")),
+        ("GET", "/api/builds".into()),
+        ("GET", "/api/events".into()),
+        ("GET", "/api/apps/1/apks".into()),
+        ("GET", "/api/keystore".into()),
+    ] {
+        assert_eq!(
+            t.call(method, &path, None, None).await.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+    }
+}

@@ -34,6 +34,7 @@ pub struct AppState {
     pub sources_lock: Arc<tokio::sync::Mutex<()>>,
     /// Parsed bundle metadata by the bundle file's SHA-256.
     pub bundle_cache: Arc<Mutex<HashMap<String, Arc<BundleMetadata>>>>,
+    pub builds: Arc<crate::builds::Builds>,
 }
 
 impl AppState {
@@ -51,8 +52,15 @@ impl AppState {
             java: config.java_bin.clone(),
             helper_jar: config.helper_jar.clone(),
             desktop,
+            memory: config.java_memory.clone(),
+            timeout: config.build_timeout,
         });
         Self::build(config, db, Services { github, patch_tool })
+    }
+
+    /// Starts the build worker. Call once.
+    pub fn start_worker(&self) {
+        tokio::spawn(crate::builds::worker::run(self.clone()));
     }
 
     /// Setup with the given external services (used by tests).
@@ -71,6 +79,7 @@ impl AppState {
             services,
             sources_lock: Default::default(),
             bundle_cache: Default::default(),
+            builds: Default::default(),
         })
     }
 }
