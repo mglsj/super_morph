@@ -4,7 +4,7 @@
 //! release and, the first time, pins and downloads it. Moving to a newer
 //! release is a separate, explicit step (`apply_update`).
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 use anyhow::Context;
 use serde::Serialize;
@@ -482,6 +482,61 @@ fn sanitize(name: &str) -> String {
             }
         })
         .collect()
+}
+
+/// A source together with its pinned, downloaded bundle.
+#[derive(Clone)]
+pub struct PinnedBundle {
+    pub source_id: i64,
+    pub source_name: String,
+    pub enabled: bool,
+    pub tag: String,
+    pub version: String,
+    pub meta: Arc<BundleMetadata>,
+}
+
+/// Every source that has its pinned bundle downloaded, official first.
+pub async fn pinned_bundles(state: &AppState) -> Result<Vec<PinnedBundle>> {
+    let rows: Vec<(i64, String, bool, i64, String, String, String)> = sqlx::query_as(
+        "SELECT s.id, s.name, s.enabled, b.id, b.tag, b.version, b.sha256 FROM patch_source s
+         JOIN bundle b ON b.source_id = s.id AND b.tag = s.pinned_tag
+         ORDER BY s.official DESC, s.name COLLATE NOCASE",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    // Only pinned bundles are read, so drop entries for any others.
+    state
+        .bundle_cache
+        .lock()
+        .unwrap()
+        .retain(|sha, _| rows.iter().any(|r| &r.6 == sha));
+    let mut out = Vec::with_capacity(rows.len());
+    for (source_id, source_name, enabled, bundle_id, tag, version, sha256) in rows {
+        let cached = state.bundle_cache.lock().unwrap().get(&sha256).cloned();
+        let meta = match cached {
+            Some(m) => m,
+            None => {
+                let (json,): (String,) = sqlx::query_as("SELECT metadata FROM bundle WHERE id = ?")
+                    .bind(bundle_id)
+                    .fetch_one(&state.db)
+                    .await?;
+                let meta: BundleMetadata =
+                    serde_json::from_str(&json).context("stored bundle metadata is unreadable")?;
+                let meta = Arc::new(meta);
+                state.bundle_cache.lock().unwrap().insert(sha256, meta.clone());
+                meta
+            }
+        };
+        out.push(PinnedBundle {
+            source_id,
+            source_name,
+            enabled,
+            tag,
+            version,
+            meta,
+        });
+    }
+    Ok(out)
 }
 
 /// The pinned bundle with per-app summaries, for the patch browser.

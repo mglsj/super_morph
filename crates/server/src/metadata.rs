@@ -95,9 +95,8 @@ pub struct PatchOption {
     pub default: serde_json::Value,
     /// Preset choices.
     pub values: Option<Vec<OptionPreset>>,
-    /// Widget hint: `Image`, `FilePath`, `Files`, `Folder`, `Color`,
-    /// `IntSlider`, `FloatSlider`, `IntRange`, `FloatRange`, or `None` for a plain field.
-    pub kind: Option<String>,
+    /// Widget hint; `None` for a plain field.
+    pub kind: Option<OptionKind>,
     #[serde(default)]
     pub min: Option<f64>,
     #[serde(default)]
@@ -108,6 +107,47 @@ pub struct PatchOption {
     pub allowed_extensions: Option<Vec<String>>,
     #[serde(default)]
     pub recommended_size: Option<ImageSize>,
+}
+
+/// The Morphe option subclass, which says how the value is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub enum OptionKind {
+    Image,
+    FilePath,
+    Files,
+    Folder,
+    Color,
+    IntSlider,
+    FloatSlider,
+    IntRange,
+    FloatRange,
+    /// A kind from a newer Morphe that this server doesn't know; edited as a plain field.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for OptionKind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "Image" => Self::Image,
+            "FilePath" => Self::FilePath,
+            "Files" => Self::Files,
+            "Folder" => Self::Folder,
+            "Color" => Self::Color,
+            "IntSlider" => Self::IntSlider,
+            "FloatSlider" => Self::FloatSlider,
+            "IntRange" => Self::IntRange,
+            "FloatRange" => Self::FloatRange,
+            _ => Self::Other,
+        })
+    }
+}
+
+impl OptionKind {
+    /// Whether the value is an uploaded file (or a list of them).
+    pub fn is_file(self) -> bool {
+        matches!(self, Self::Image | Self::FilePath | Self::Files | Self::Folder)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -385,12 +425,17 @@ mod tests {
                "targets":[{"version":"20.1","isExperimental":false,"minSdk":26,"description":null}]}],
              "dependencies":["Settings"],
              "options":[{"key":"accent","title":"Accent","description":null,"required":true,"type":"String?",
-               "default":null,"values":null,"kind":"IntSlider","min":0,"max":10,"step":1}]}]}"##;
+               "default":null,"values":null,"kind":"IntSlider","min":0,"max":10,"step":1},
+              {"key":"future","title":null,"description":null,"required":false,"type":"String",
+               "default":null,"values":null,"kind":"Hologram"}]}]}"##;
         let m: BundleMetadata = serde_json::from_str(json).unwrap();
         assert_eq!(m.schema, HELPER_SCHEMA);
         assert_eq!(m.patches.len(), 2);
         assert!(m.patches[0].is_universal());
         assert_eq!(m.patches[1].options[0].max, Some(10.0));
+        assert_eq!(m.patches[1].options[0].kind, Some(OptionKind::IntSlider));
+        // A kind from a newer Morphe is read as a plain field.
+        assert_eq!(m.patches[1].options[1].kind, Some(OptionKind::Other));
         assert_eq!(m.manifest.unwrap().version.as_deref(), Some("2.5.0"));
     }
 }

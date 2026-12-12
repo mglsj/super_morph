@@ -30,6 +30,12 @@ impl Storage {
         Ok(())
     }
 
+    /// Stores `bytes` under `key`.
+    pub async fn put_bytes(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+        self.store.put(&Self::parse_key(key)?, PutPayload::from(bytes)).await?;
+        Ok(())
+    }
+
     /// Deletes `key`; a missing object is not an error.
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
         match self.store.delete(&Self::parse_key(key)?).await {

@@ -3,21 +3,21 @@
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import OptionDetails from './option-details.svelte';
+	import VersionBadges from './version-badges.svelte';
 	import { targetsFor } from '#lib/patches.js';
+	import { plural } from '#lib/format.js';
 	import type { PatchInfo } from '#lib/api/gen/PatchInfo.js';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 
 	let { patch, packageName }: { patch: PatchInfo; packageName: string | null } = $props();
 
-	let showAllVersions = $state(false);
 	let optionsOpen = $state(false);
 
 	const targets = $derived(packageName ? targetsFor(patch, packageName) : null);
 	const apps = $derived(
 		packageName || !patch.compatiblePackages ? [] : patch.compatiblePackages.map((c) => c.name ?? c.packageName ?? '?')
 	);
-	const shownTargets = $derived(targets ? (showAllVersions ? targets : targets.slice(0, 1)) : []);
 </script>
 
 <div class="bg-card grid gap-2 rounded-lg border p-4">
@@ -37,19 +37,7 @@
 
 	<div class="flex flex-wrap items-center gap-1.5 text-xs">
 		{#each apps as app (app)}<Badge variant="secondary">{app}</Badge>{/each}
-		{#if packageName && targets === null && patch.compatiblePackages}
-			<Badge variant="secondary">Any version</Badge>
-		{/if}
-		{#each shownTargets as t (t.version)}
-			<Badge variant="outline" class={t.isExperimental ? 'border-dashed' : ''} title={t.isExperimental ? 'Experimental' : ''}>
-				{t.version}{t.isExperimental ? ' · exp' : ''}
-			</Badge>
-		{/each}
-		{#if targets && targets.length > 1}
-			<button class="text-muted-foreground hover:text-foreground" onclick={() => (showAllVersions = !showAllVersions)}>
-				{showAllVersions ? 'less' : `+${targets.length - 1}`}
-			</button>
-		{/if}
+		{#if packageName && patch.compatiblePackages}<VersionBadges {targets} />{/if}
 		{#if patch.dependencies.length}
 			<span class="text-muted-foreground">· needs {patch.dependencies.join(', ')}</span>
 		{/if}
@@ -61,7 +49,7 @@
 				{#snippet child({ props })}
 					<Button {...props} variant="ghost" size="sm" class="-ml-2 h-7">
 						<SlidersHorizontal class="size-3.5" />
-						{patch.options.length} option{patch.options.length === 1 ? '' : 's'}
+						{plural(patch.options.length, 'option')}
 						<ChevronDown class={`size-3.5 transition-transform ${optionsOpen ? 'rotate-180' : ''}`} />
 					</Button>
 				{/snippet}

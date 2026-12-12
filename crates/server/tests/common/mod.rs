@@ -209,3 +209,89 @@ pub fn bundle_bytes(version: &str, signer: Option<&str>) -> Vec<u8> {
     .to_string()
     .into_bytes()
 }
+
+pub const YOUTUBE: &str = "com.google.android.youtube";
+
+/// Fake bundle bytes with the given patches (JSON array of PatchInfo).
+pub fn bundle_with(version: &str, signer: Option<&str>, patches: Value) -> Vec<u8> {
+    json!({
+        "schema": 1, "signer": signer, "signatureError": null,
+        "manifest": {"name": "Test Patches", "version": version, "description": null, "source": null,
+            "author": null, "website": null, "license": null, "patcherVersion": "1.0.0",
+            "requiresNewerPatcher": false},
+        "patches": patches
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// A YouTube patch for [`bundle_with`].
+pub fn yt_patch(name: &str, default: bool, options: Value) -> Value {
+    json!({"name": name, "description": format!("{name} description"), "default": default, "category": null,
+        "compatiblePackages": [{"packageName": YOUTUBE, "name": "YouTube", "description": null,
+            "apkFileType": "APK", "appIconColor": "#FF0033", "formFactor": "MOBILE", "signatures": null,
+            "targets": [{"version": "20.1.0", "versionCodes": null, "isExperimental": false, "minSdk": 26,
+                "description": null},
+                {"version": "20.2.0", "versionCodes": null, "isExperimental": true, "minSdk": 26,
+                "description": null}]}],
+        "dependencies": [], "options": options})
+}
+
+/// An option for [`yt_patch`].
+pub fn option(key: &str, ty: &str, default: Value, kind: Option<&str>) -> Value {
+    json!({"key": key, "title": key, "description": null, "required": false, "type": ty, "default": default,
+        "values": null, "kind": kind})
+}
+
+impl TestApp {
+    /// Publishes and pins the official bundle with the given patches.
+    pub async fn official_bundle(&self, cookie: &str, tag: &str, patches: Value) {
+        self.github.publish(
+            OFFICIAL_REPO,
+            tag,
+            false,
+            "p.mpp",
+            bundle_with(tag, Some(OFFICIAL_SIGNER), patches),
+        );
+        let r = self.call("POST", "/api/sources/1/refresh", None, Some(cookie)).await;
+        if r.body["pinned_tag"] != tag {
+            let r = self
+                .call("POST", "/api/sources/1/apply-update", None, Some(cookie))
+                .await;
+            assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        }
+    }
+
+    /// Sends a multipart file upload.
+    pub async fn upload(&self, path: &str, filename: &str, bytes: &[u8], cookie: &str) -> Resp {
+        let boundary = "XBOUNDARYX";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("x-supermorph-csrf", "1")
+            .header(header::COOKIE, cookie)
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap();
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Resp {
+            status,
+            cookie: None,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+}

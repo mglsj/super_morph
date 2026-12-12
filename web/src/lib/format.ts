@@ -35,3 +35,6 @@ export function timeAgo(unixSeconds: number, now = Date.now()): string {
 
 /** Short form of a base64 public key for display. */
 export const shortKey = (key: string) => (key.length > 12 ? `${key.slice(0, 6)}…${key.slice(-4)}` : key);
+
+/** `1 patch`, `2 patches`. */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

@@ -22,31 +22,39 @@ export function targetsFor(p: PatchInfo, pkg: string): AppTarget[] | null {
 	return c?.targets ?? null;
 }
 
-export type PatchSection = { title: string | null; patches: PatchInfo[] };
+export type PatchSection<T = PatchInfo> = { title: string | null; patches: T[] };
 
 /**
- * Sections like the Android manager: app patches (grouped by category when
- * the bundle has categories) followed by universal patches.
+ * Groups like the Android manager: app patches (by category when the bundle
+ * has categories) followed by universal patches.
  */
-export function sections(patches: PatchInfo[], filter: PackageFilter, query: string): PatchSection[] {
-	const shown = patches.filter((p) => matchesQuery(p, query));
-	const app = shown.filter(
-		(p) =>
-			!isUniversal(p) &&
-			(filter.kind === 'all' || (filter.kind === 'package' && appliesTo(p, filter.name)))
-	);
-	// Universal patches apply to every app, so every view lists them.
-	const universal = shown.filter(isUniversal);
-
-	const out: PatchSection[] = [];
-	if (filter.kind !== 'universal') {
-		const byCategory = new Map<string | null, PatchInfo[]>();
-		for (const p of app) byCategory.set(p.category, [...(byCategory.get(p.category) ?? []), p]);
-		const cats = [...byCategory.keys()].sort((a, b) => (a ?? '').localeCompare(b ?? ''));
-		for (const c of cats) out.push({ title: c ?? (cats.length > 1 ? 'Other' : null), patches: byCategory.get(c)! });
+export function groupPatches<T>(items: T[], infoOf: (t: T) => PatchInfo): PatchSection<T>[] {
+	const byCategory = new Map<string | null, T[]>();
+	const universal: T[] = [];
+	for (const t of items) {
+		const p = infoOf(t);
+		if (isUniversal(p)) universal.push(t);
+		else byCategory.set(p.category, [...(byCategory.get(p.category) ?? []), t]);
 	}
+	const cats = [...byCategory.keys()].sort((a, b) => (a ?? '').localeCompare(b ?? ''));
+	const out: PatchSection<T>[] = cats.map((c) => ({
+		title: c ?? (cats.length > 1 ? 'Other' : null),
+		patches: byCategory.get(c)!
+	}));
 	if (universal.length) out.push({ title: 'Universal patches', patches: universal });
-	return out.filter((s) => s.patches.length);
+	return out;
+}
+
+/** Sections for the patch browser. Universal patches apply to every app, so every view lists them. */
+export function sections(patches: PatchInfo[], filter: PackageFilter, query: string): PatchSection[] {
+	const shown = patches.filter(
+		(p) =>
+			matchesQuery(p, query) &&
+			(isUniversal(p) ||
+				filter.kind === 'all' ||
+				(filter.kind === 'package' && appliesTo(p, filter.name)))
+	);
+	return groupPatches(shown, (p) => p);
 }
 
 /** Option value as short display text. */

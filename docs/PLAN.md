@@ -71,18 +71,20 @@ Behind a `Source` trait (`list_versions`, `fetch(package, version) -> apk|apkm|x
 
 ### Persistence semantics
 - **Selection** per (profile, bundle): full list of selected patch names **plus a "seen patches" snapshot** of every patch present in the bundle at last save.
-  - On bundle update: a patch not in the snapshot is *new* → gets its `default`. A seen-but-unselected patch stays off. A removed patch keeps its row, is skipped at read, and is flagged in the UI.
+  - On bundle update: a patch not in the snapshot is *new* → gets its `default`. A seen-but-unselected patch stays off. A removed patch keeps its row, is skipped at read, and is flagged in the UI; saving only replaces rows of patches in the current bundle, so a patch that comes back keeps its old choice.
+  - A save carries the bundle version it was made against and is refused (409) if the source has moved on, so new patches can't be recorded as seen without having been shown.
 - **Options**: only user-changed values stored (JSON-encoded). Read against the current declaration; values that no longer coerce/validate are dropped (default applies) and surface a warning badge.
-- File/Image/Folder option values: uploaded to object storage, path passed to the CLI.
+- File/Image/Folder option values: uploaded per profile to object storage (`option_file`); the stored value is a marker `sm-file:<id>` that the build step swaps for a local path. A Folder option takes a `.zip`, unpacked at build time. Markers must point at the profile's own files and match the option's `allowedExtensions`. Deleting an upload forgets the saved values that use it.
+- Option values are validated against the declared type, slider/range bounds and colour format (`#RRGGBB`, `#AARRGGBB` or an `@…` resource). The default and the patch's presets are always accepted, and `null` means "not set", allowed unless the option is required (Morphe values are `T?` whatever the declared type says).
 
 ### UI
 - Sections: universal patches separate; app patches grouped by `category`.
 - Search across name + description; section filter chips.
-- Badge for **default-off** patches ("Expert"-style); **required** patches locked on; patches incompatible with the target version locked off.
+- Badge for **default-off** patches ("Expert"-style) and **new** patches. Patches incompatible with the target version are shown greyed out and skipped at build unless the profile allows `--force` (the stored choice is kept). Morphe has no required-patch flag; required *options* block builds until set.
 - Version badges (first + "+N").
 - Option count chip → foldout editor with type-appropriate widgets: switch, number, slider, text, string list, color picker, preset dropdown (with custom value), file/image upload.
 - Option badges: **required** (error tone when missing), **changed** (click to reset).
-- Profile-level actions: **Reset to defaults**, **Select defaults only**.
+- Profile-level actions: **Reset to defaults** (forgets the saved selection); per source **Defaults / All / None**. Filters: All, Selected, Changed from default, New. Unsaved edits are kept in the page and saved in one PUT; leaving with unsaved edits asks first.
 - App accent colour from `appIconColor`.
 
 ## 7. Apps, profiles, versions
@@ -155,10 +157,11 @@ POST /api/setup                 first-run admin + optional backup restore
 POST /api/auth/login|logout     GET /api/auth/me
 GET/POST/PATCH/DELETE /api/sources[/:id]      POST /api/sources/:id/refresh|apply-update
 GET  /api/sources/:id/bundle   pinned bundle: manifest, per-app summaries, all patches (UI filters by app)
-GET/POST/PATCH/DELETE /api/apps[/:id]         POST /api/apps/:id/upload
-GET/POST/PATCH/DELETE /api/apps/:id/profiles[/:pid]
-GET/PUT /api/profiles/:pid/selection          POST …/selection/reset|defaults
-POST /api/profiles/:pid/option-files
+GET/POST/PATCH/DELETE /api/apps[/:id]         GET /api/apps/available (packages the bundles support)
+POST /api/apps/:id/upload       (step 5)       POST /api/apps/:id/profiles {name, copy_from?}
+GET/PATCH/DELETE /api/profiles/:pid           (the last profile of an app can't be deleted)
+GET/PUT /api/profiles/:pid/selection          POST …/selection/reset {source_id?}
+POST /api/profiles/:pid/option-files (multipart, 50 MB)   DELETE /api/option-files/:id
 POST /api/profiles/:pid/build                 GET /api/builds[/:id]   POST /api/builds/:id/rebuild
 GET  /api/events                              SSE
 GET/PUT /api/settings           /api/settings/play   /api/settings/keystore (upload/export)

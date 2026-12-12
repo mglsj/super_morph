@@ -1,7 +1,7 @@
 <script lang="ts">
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
-	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
@@ -157,15 +157,12 @@
 	</Card.Footer>
 </Card.Root>
 
-<Dialog.Root bind:open={confirmDelete}>
-	<Dialog.Content class="sm:max-w-sm">
-		<Dialog.Header>
-			<Dialog.Title>Delete {source.name}?</Dialog.Title>
-			<Dialog.Description>Its downloaded bundles are removed too.</Dialog.Description>
-		</Dialog.Header>
-		<Dialog.Footer>
-			<Button variant="outline" onclick={() => (confirmDelete = false)}>Cancel</Button>
-			<Button variant="destructive" onclick={remove} disabled={busy !== null}>Delete</Button>
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
+<ConfirmDialog
+	bind:open={confirmDelete}
+	title="Delete {source.name}?"
+	description="Its downloaded bundles are removed too."
+	confirm="Delete"
+	destructive
+	busy={busy === 'delete'}
+	onconfirm={remove}
+/>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, shortKey, timeAgo } from './format.js';
+import { formatBytes, shortKey, timeAgo, plural } from './format.js';
 
 describe('format', () => {
 	it('formats bytes', () => {
@@ -17,5 +17,13 @@ describe('format', () => {
 	it('shortens keys', () => {
 		expect(shortKey('g8Ys9leTu2yeixojeR35HrNkK6eOSLpA6nNIizRutqI=')).toBe('g8Ys9l…tqI=');
 		expect(shortKey('short')).toBe('short');
+	});
+});
+
+describe('plural', () => {
+	it('picks the form for the count', () => {
+		expect(plural(1, 'patch', 'patches')).toBe('1 patch');
+		expect(plural(0, 'profile')).toBe('0 profiles');
+		expect(plural(3, 'option')).toBe('3 options');
 	});
 });

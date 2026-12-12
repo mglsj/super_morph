@@ -1,4 +1,8 @@
-use std::{str::FromStr, sync::Arc};
+use std::{
+    collections::HashMap,
+    str::FromStr,
+    sync::{Arc, Mutex},
+};
 
 use sqlx::{
     SqlitePool,
@@ -8,6 +12,7 @@ use sqlx::{
 use crate::{
     Config,
     github::{GitHub, ReleaseClient},
+    metadata::BundleMetadata,
     morphe::{DesktopJar, JavaPatchTool, PatchTool},
     storage::Storage,
 };
@@ -27,6 +32,8 @@ pub struct AppState {
     pub services: Services,
     /// Serialises source refreshes so two can't fetch the same bundle.
     pub sources_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Parsed bundle metadata by the bundle file's SHA-256.
+    pub bundle_cache: Arc<Mutex<HashMap<String, Arc<BundleMetadata>>>>,
 }
 
 impl AppState {
@@ -63,6 +70,7 @@ impl AppState {
             config: Arc::new(config),
             services,
             sources_lock: Default::default(),
+            bundle_cache: Default::default(),
         })
     }
 }

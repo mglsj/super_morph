@@ -1,0 +1,129 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import * as Alert from '#lib/components/ui/alert/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import AppIcon from './app-icon.svelte';
+	import { api, errorMessage } from '#lib/api/client.js';
+	import type { AvailablePackage } from '#lib/api/gen/AvailablePackage.js';
+	import Plus from '@lucide/svelte/icons/plus';
+	import Search from '@lucide/svelte/icons/search';
+
+	let open = $state(false);
+	let query = $state('');
+	let available = $state<AvailablePackage[] | null>(null);
+	let busy = $state<string | null>(null);
+	let error = $state<string | null>(null);
+
+	$effect(() => {
+		if (!open) return;
+		error = null;
+		api()
+			.availableApps()
+			.then((a) => (available = a))
+			.catch((e) => (error = errorMessage(e)));
+	});
+
+	const looksLikePackage = (q: string) => /^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(q.trim());
+
+	const shown = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		return (available ?? []).filter(
+			(p) => !q || p.package_name.toLowerCase().includes(q) || (p.name ?? '').toLowerCase().includes(q)
+		);
+	});
+	const customAllowed = $derived(
+		looksLikePackage(query) && !(available ?? []).some((p) => p.package_name === query.trim())
+	);
+
+	async function add(packageName: string) {
+		busy = packageName;
+		error = null;
+		try {
+			const app = await api().createApp({ package_name: packageName });
+			open = false;
+			await goto(`/apps/${app.id}`);
+		} catch (e) {
+			error = errorMessage(e);
+		} finally {
+			busy = null;
+		}
+	}
+</script>
+
+<Dialog.Root bind:open>
+	<Dialog.Trigger>
+		{#snippet child({ props })}
+			<Button {...props}><Plus class="size-4" /> Add app</Button>
+		{/snippet}
+	</Dialog.Trigger>
+	<Dialog.Content class="sm:max-w-lg">
+		<Dialog.Header>
+			<Dialog.Title>Add app</Dialog.Title>
+			<Dialog.Description>
+				Apps your patch sources have patches for. Any other app can be added by package name and gets
+				universal patches only.
+			</Dialog.Description>
+		</Dialog.Header>
+		{#if error}
+			<Alert.Root variant="destructive"><Alert.Description>{error}</Alert.Description></Alert.Root>
+		{/if}
+		<div class="relative">
+			<Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
+			<Input class="pl-8" placeholder="Search or enter a package name" bind:value={query} />
+		</div>
+		<div class="-mx-2 grid max-h-96 gap-1 overflow-y-auto px-2">
+			{#if available === null && !error}
+				{#each [1, 2, 3] as i (i)}<Skeleton class="h-14 w-full" />{/each}
+			{:else}
+				{#if customAllowed}
+					<button
+						class="hover:bg-accent flex items-center gap-3 rounded-md p-2 text-left disabled:opacity-50"
+						disabled={busy !== null}
+						onclick={() => add(query.trim())}
+					>
+						<div class="bg-muted flex size-10 items-center justify-center rounded-xl"><Plus class="size-4" /></div>
+						<div class="min-w-0">
+							<div class="font-medium">Add {query.trim()}</div>
+							<div class="text-muted-foreground text-sm">Not in your patch sources: universal patches only</div>
+						</div>
+					</button>
+				{/if}
+				{#each shown as p (p.package_name)}
+					<button
+						class="hover:bg-accent flex items-center gap-3 rounded-md p-2 text-left disabled:opacity-50"
+						disabled={p.added || busy !== null}
+						onclick={() => add(p.package_name)}
+					>
+						<AppIcon name={p.name ?? p.package_name} color={p.icon_color} />
+						<div class="min-w-0 flex-1">
+							<div class="truncate font-medium">{p.name ?? p.package_name}</div>
+							<div class="text-muted-foreground truncate text-xs">{p.package_name}</div>
+						</div>
+						<div class="flex shrink-0 flex-col items-end gap-1 text-xs">
+							{#if p.added}
+								<Badge variant="secondary">Added</Badge>
+							{:else if p.recommended_version}
+								<span class="text-muted-foreground">{p.recommended_version}</span>
+							{/if}
+							<span class="text-muted-foreground">
+								{p.sources.reduce((n, s) => n + s.patch_count, 0)} patches
+							</span>
+						</div>
+					</button>
+				{:else}
+					{#if !customAllowed}
+						<p class="text-muted-foreground py-6 text-center text-sm">
+							{available?.length
+								? 'No match. Type a full package name to add it anyway.'
+								: 'No patch bundles downloaded yet. Refresh a patch source first, or type a package name.'}
+						</p>
+					{/if}
+				{/each}
+			{/if}
+		</div>
+	</Dialog.Content>
+</Dialog.Root>

@@ -1,15 +1,17 @@
 //! JSON API under `/api`.
 
+pub mod apps;
 pub mod auth;
+pub mod profiles;
 pub mod sources;
 
 use axum::{
     Router,
-    extract::{FromRequestParts, Request},
+    extract::{DefaultBodyLimit, FromRequestParts, Request},
     http::{Method, request::Parts},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use axum_extra::extract::CookieJar;
 
@@ -17,6 +19,7 @@ use crate::{
     AppState,
     auth::{Admin, SESSION_COOKIE, session_admin},
     error::ApiError,
+    option_files,
 };
 
 /// Header every non-GET API request must carry. Browsers can't add custom
@@ -39,6 +42,24 @@ pub fn router() -> Router<AppState> {
         .route("/sources/{id}/refresh", post(sources::refresh))
         .route("/sources/{id}/apply-update", post(sources::apply_update))
         .route("/sources/{id}/bundle", get(sources::bundle))
+        .route("/apps", get(apps::list).post(apps::create))
+        .route("/apps/available", get(apps::available))
+        .route("/apps/{id}", get(apps::get).patch(apps::rename).delete(apps::delete))
+        .route("/apps/{id}/profiles", post(apps::create_profile))
+        .route(
+            "/profiles/{id}",
+            get(profiles::get).patch(profiles::update).delete(profiles::delete),
+        )
+        .route(
+            "/profiles/{id}/selection",
+            get(profiles::selection).put(profiles::save_selection),
+        )
+        .route("/profiles/{id}/selection/reset", post(profiles::reset_selection))
+        .route(
+            "/profiles/{id}/option-files",
+            post(profiles::upload_option_file).layer(DefaultBodyLimit::max(option_files::MAX_BYTES + 64 * 1024)),
+        )
+        .route("/option-files/{id}", delete(profiles::delete_option_file))
         .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn(csrf_guard))
 }

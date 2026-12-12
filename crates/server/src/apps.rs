@@ -1,0 +1,247 @@
+//! Apps to patch, identified by their Android package name.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::Serialize;
+use sqlx::{FromRow, SqlitePool};
+use ts_rs::TS;
+
+use crate::{
+    AppState,
+    error::{ApiError, ApiResult},
+    metadata::package_summaries,
+    option_files,
+    profiles::{self, ProfileView},
+    sources::pinned_bundles,
+};
+
+type Result<T> = ApiResult<T>;
+
+/// Where an app's original APKs come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type, TS)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+#[ts(export)]
+pub enum ApkSource {
+    /// Uploaded by the admin.
+    Upload,
+    /// Downloaded from Google Play (step 5).
+    Play,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, TS)]
+#[ts(export)]
+pub struct App {
+    pub id: i64,
+    pub package_name: String,
+    pub name: String,
+    pub icon_color: Option<String>,
+    pub apk_source: ApkSource,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct AppView {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub app: App,
+    pub profiles: Vec<ProfileView>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct AvailablePackage {
+    pub package_name: String,
+    pub name: Option<String>,
+    pub icon_color: Option<String>,
+    pub recommended_version: Option<String>,
+    pub sources: Vec<AvailableSource>,
+    /// Already added as an app.
+    pub added: bool,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct AvailableSource {
+    pub id: i64,
+    pub name: String,
+    pub patch_count: usize,
+}
+
+macro_rules! select_apps {
+    ($rest:literal) => {
+        concat!("SELECT id, package_name, name, icon_color, apk_source FROM app ", $rest)
+    };
+}
+
+fn valid_package_name(p: &str) -> bool {
+    let parts: Vec<&str> = p.split('.').collect();
+    p.len() <= 255
+        && parts.len() >= 2
+        && parts.iter().all(|s| {
+            let mut chars = s.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// Trims a display name and checks its length.
+pub(crate) fn clean_name(name: &str, what: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(ApiError::BadRequest(format!("{what} must be 1-100 characters")));
+    }
+    Ok(name.to_string())
+}
+
+pub(crate) async fn load(db: &SqlitePool, id: i64) -> Result<App> {
+    sqlx::query_as(select_apps!("WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+async fn view(db: &SqlitePool, app: App) -> Result<AppView> {
+    Ok(AppView {
+        profiles: profiles::list_for_app(db, app.id).await?,
+        app,
+    })
+}
+
+pub async fn list(db: &SqlitePool) -> Result<Vec<AppView>> {
+    let rows: Vec<App> = sqlx::query_as(select_apps!("ORDER BY name COLLATE NOCASE"))
+        .fetch_all(db)
+        .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for app in rows {
+        out.push(view(db, app).await?);
+    }
+    Ok(out)
+}
+
+pub async fn get(db: &SqlitePool, id: i64) -> Result<AppView> {
+    view(db, load(db, id).await?).await
+}
+
+/// Apps the enabled patch sources have patches for.
+pub async fn available(state: &AppState) -> Result<Vec<AvailablePackage>> {
+    let added: HashSet<String> = sqlx::query_scalar("SELECT package_name FROM app")
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .collect();
+    let mut by_pkg: BTreeMap<String, AvailablePackage> = BTreeMap::new();
+    for b in pinned_bundles(state).await?.into_iter().filter(|b| b.enabled) {
+        for s in package_summaries(&b.meta.patches) {
+            let entry = by_pkg
+                .entry(s.package_name.clone())
+                .or_insert_with(|| AvailablePackage {
+                    added: added.contains(&s.package_name),
+                    package_name: s.package_name.clone(),
+                    name: s.name.clone(),
+                    icon_color: s.icon_color.clone(),
+                    recommended_version: s.recommended_version.clone(),
+                    sources: vec![],
+                });
+            entry.sources.push(AvailableSource {
+                id: b.source_id,
+                name: b.source_name.clone(),
+                patch_count: s.patch_count,
+            });
+        }
+    }
+    let mut out: Vec<_> = by_pkg.into_values().collect();
+    out.sort_by_key(|p| p.name.clone().unwrap_or_else(|| p.package_name.clone()).to_lowercase());
+    Ok(out)
+}
+
+/// Adds an app with a "Default" profile that uses the sources that have
+/// patches for it (or every enabled source, for universal patches).
+pub async fn create(state: &AppState, package_name: &str, name: Option<&str>) -> Result<AppView> {
+    let package_name = package_name.trim();
+    if !valid_package_name(package_name) {
+        return Err(ApiError::BadRequest(
+            "enter an Android package name such as com.example.app".into(),
+        ));
+    }
+    let known = available(state)
+        .await?
+        .into_iter()
+        .find(|p| p.package_name == package_name);
+    let name = match name.filter(|n| !n.trim().is_empty()) {
+        Some(n) => clean_name(n, "name")?,
+        None => known
+            .as_ref()
+            .and_then(|k| k.name.clone())
+            .unwrap_or_else(|| package_name.to_string()),
+    };
+    let icon_color = known.as_ref().and_then(|k| k.icon_color.clone());
+
+    let mut tx = state.db.begin().await?;
+    let res = sqlx::query(
+        "INSERT INTO app (package_name, name, icon_color, created_at) VALUES (?, ?, ?, unixepoch())
+         ON CONFLICT(package_name) DO NOTHING",
+    )
+    .bind(package_name)
+    .bind(&name)
+    .bind(&icon_color)
+    .execute(&mut *tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::Conflict("that app has already been added"));
+    }
+    let app_id = res.last_insert_rowid();
+    let mut source_ids: Vec<i64> = known
+        .map(|k| k.sources.iter().map(|s| s.id).collect())
+        .unwrap_or_default();
+    if source_ids.is_empty() {
+        source_ids = sqlx::query_scalar("SELECT id FROM patch_source WHERE enabled = 1")
+            .fetch_all(&mut *tx)
+            .await?;
+    }
+    profiles::insert_default(&mut tx, app_id, &source_ids).await?;
+    tx.commit().await?;
+    get(&state.db, app_id).await
+}
+
+pub async fn rename(db: &SqlitePool, id: i64, name: &str) -> Result<AppView> {
+    load(db, id).await?;
+    sqlx::query("UPDATE app SET name = ? WHERE id = ?")
+        .bind(clean_name(name, "name")?)
+        .bind(id)
+        .execute(db)
+        .await?;
+    get(db, id).await
+}
+
+pub async fn delete(state: &AppState, id: i64) -> Result<()> {
+    load(&state.db, id).await?;
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT f.file_key FROM option_file f JOIN profile p ON p.id = f.profile_id WHERE p.app_id = ?",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    sqlx::query("DELETE FROM app WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    option_files::delete_unreferenced(state, keys).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_names() {
+        for ok in ["com.google.android.youtube", "a.b", "org.example_app.x1"] {
+            assert!(valid_package_name(ok), "{ok}");
+        }
+        for bad in ["", "single", "com..x", "1com.x", "com.x-y", "com. x", ".a.b"] {
+            assert!(!valid_package_name(bad), "{bad}");
+        }
+    }
+}

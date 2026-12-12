@@ -1,0 +1,258 @@
+<script lang="ts">
+	import { beforeNavigate } from '$app/navigation';
+	import * as Alert from '#lib/components/ui/alert/index.js';
+	import * as Tabs from '#lib/components/ui/tabs/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import AppIcon from '#lib/components/apps/app-icon.svelte';
+	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
+	import SelectorPatch from '#lib/components/selector/selector-patch.svelte';
+	import { api } from '#lib/api/client.js';
+	import { withToast } from '#lib/toast.js';
+	import { plural } from '#lib/format.js';
+	import { groupPatches, matchesQuery } from '#lib/patches.js';
+	import {
+		draftFrom,
+		isDirty,
+		isSkipped,
+		matchesFilter,
+		missingRequired,
+		patchKey,
+		referencesFile,
+		selectionStats,
+		toUpdate,
+		type Draft,
+		type SelectorFilter
+	} from '#lib/selection.js';
+	import type { OptionFileView } from '#lib/api/gen/OptionFileView.js';
+	import type { ProfileSelection } from '#lib/api/gen/ProfileSelection.js';
+	import type { SourceSelection } from '#lib/api/gen/SourceSelection.js';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import Search from '@lucide/svelte/icons/search';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+
+	let { data } = $props();
+
+	let sel = $state<ProfileSelection>(null!);
+	let draft = $state<Draft>({});
+	let files = $state<OptionFileView[]>([]);
+	$effect.pre(() => {
+		load(data.selection);
+	});
+
+	function load(s: ProfileSelection) {
+		sel = s;
+		draft = draftFrom(s);
+		files = s.files;
+	}
+
+	let query = $state('');
+	let filter = $state<SelectorFilter>('all');
+	let saving = $state(false);
+	let resetOpen = $state(false);
+
+	const dirty = $derived(isDirty(draft, sel));
+	const stats = $derived(selectionStats(sel, draft));
+	const missing = $derived(missingRequired(sel, draft));
+	const missingNames = $derived([...missing].map((k) => k.slice(k.indexOf(':') + 1)));
+
+	function shownSections(s: SourceSelection) {
+		const d = draft[s.source_id];
+		const shown = s.resolved.patches.filter((p) => matchesQuery(p.info, query) && matchesFilter(p, d, filter));
+		return groupPatches(shown, (p) => p.info);
+	}
+
+	function toggle(sourceId: number, name: string, on: boolean) {
+		const next = new Set(draft[sourceId].selected);
+		if (on) next.add(name);
+		else next.delete(name);
+		draft[sourceId].selected = next;
+	}
+
+	function bulk(s: SourceSelection, mode: 'all' | 'none' | 'defaults') {
+		const patches = s.resolved.patches.filter((p) => mode === 'all' || (mode === 'defaults' && p.info.default));
+		draft[s.source_id].selected = new Set(patches.map((p) => p.info.name));
+	}
+
+	async function deleteFile(file: OptionFileView) {
+		if (!(await withToast(() => api().deleteOptionFile(file.id), `Deleted ${file.original_name}`))) return;
+		files = files.filter((f) => f.id !== file.id);
+		// The server forgot saved values that used it; do the same in the draft.
+		for (const s of sel.sources) {
+			for (const p of s.resolved.patches) {
+				const values = draft[s.source_id]?.options[p.info.name];
+				if (!values) continue;
+				for (const o of p.info.options) {
+					if (referencesFile(values[o.key], file.marker)) values[o.key] = structuredClone($state.snapshot(o.default));
+				}
+			}
+		}
+	}
+
+	async function save() {
+		saving = true;
+		const fresh = await withToast(
+			() => api().saveSelection(sel.profile.id, toUpdate($state.snapshot(draft))),
+			'Selection saved'
+		);
+		if (fresh) load(fresh);
+		saving = false;
+	}
+
+	async function reset() {
+		saving = true;
+		const fresh = await withToast(() => api().resetSelection(sel.profile.id), 'Back to the default patches');
+		if (fresh) load(fresh);
+		resetOpen = false;
+		saving = false;
+	}
+
+	beforeNavigate((nav) => {
+		if (dirty && !confirm('You have unsaved changes to the patch selection. Leave anyway?')) nav.cancel();
+	});
+	$effect(() => {
+		if (!dirty) return;
+		const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener('beforeunload', warn);
+		return () => window.removeEventListener('beforeunload', warn);
+	});
+
+	const FILTERS: { value: SelectorFilter; label: string }[] = [
+		{ value: 'all', label: 'All' },
+		{ value: 'selected', label: 'Selected' },
+		{ value: 'changed', label: 'Changed from default' },
+		{ value: 'new', label: 'New' }
+	];
+</script>
+
+<div class="mx-auto grid max-w-4xl gap-6">
+	<a
+		href="/apps/{sel.app.id}?profile={sel.profile.id}"
+		class="text-muted-foreground hover:text-foreground flex w-fit items-center gap-1 text-sm"
+	>
+		<ArrowLeft class="size-4" />
+		{sel.app.name}
+	</a>
+
+	<div class="flex flex-wrap items-center gap-4">
+		<AppIcon name={sel.app.name} color={sel.app.icon_color} class="size-12" />
+		<div class="min-w-0 flex-1">
+			<h1 class="text-2xl font-semibold tracking-tight">Patches</h1>
+			<p class="text-muted-foreground text-sm">
+				{sel.app.name} · {sel.profile.name} · version {sel.target_version ?? 'any'}
+			</p>
+		</div>
+		<ConfirmDialog
+			bind:open={resetOpen}
+			title="Use the default patches?"
+			description="Forgets this profile's saved patch selection and option values for every source, including choices kept for removed patches."
+			confirm="Reset to defaults"
+			busy={saving}
+			onconfirm={reset}
+		/>
+		<Button variant="ghost" size="sm" onclick={() => (resetOpen = true)}>Reset to defaults</Button>
+	</div>
+
+	{#each sel.sources.filter((s) => s.resolved.removed.length) as s (s.source_id)}
+		{@const n = s.resolved.removed.length}
+		<Alert.Root>
+			<TriangleAlert class="size-4" />
+			<Alert.Title>{plural(n, 'selected patch', 'selected patches')} no longer in {s.source_name}</Alert.Title>
+			<Alert.Description>
+				{s.resolved.removed.join(', ')}. Builds can't apply {n === 1 ? 'it' : 'them'}. Your choice is kept in case a later
+				bundle brings {n === 1 ? 'it' : 'them'} back; Reset to defaults forgets it.
+			</Alert.Description>
+		</Alert.Root>
+	{/each}
+	{#if stats.isNew}
+		<Alert.Root>
+			<Alert.Title>{plural(stats.isNew, 'new patch', 'new patches')} since you last saved</Alert.Title>
+			<Alert.Description>
+				They start at their default. Review them with the New filter, then save to stop seeing this.
+			</Alert.Description>
+		</Alert.Root>
+	{/if}
+
+	<div
+		class="bg-background/95 supports-backdrop-filter:bg-background/80 sticky top-0 z-10 -mx-2 grid gap-3 px-2 py-3 backdrop-blur"
+	>
+		<div class="flex flex-wrap items-center gap-3">
+			<div class="relative min-w-48 flex-1">
+				<Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
+				<Input class="pl-8" placeholder="Search patches" bind:value={query} />
+			</div>
+			<span class="text-muted-foreground text-sm tabular-nums">{stats.selected} of {stats.total} selected</span>
+			<Button variant="outline" disabled={!dirty || saving} onclick={() => load(sel)}>Discard</Button>
+			<Button disabled={!dirty || saving} onclick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+		</div>
+		<Tabs.Root value={filter} onValueChange={(v) => (filter = v as SelectorFilter)}>
+			<Tabs.List>
+				{#each FILTERS as f (f.value)}<Tabs.Trigger value={f.value}>{f.label}</Tabs.Trigger>{/each}
+			</Tabs.List>
+		</Tabs.Root>
+		{#if missing.size}
+			<p class="text-destructive flex items-center gap-1 text-sm">
+				<TriangleAlert class="size-4" />
+				{missingNames.join(', ')}
+				{missing.size === 1 ? 'needs' : 'need'} a value for a required option before builds can run.
+			</p>
+		{/if}
+	</div>
+
+	{#each sel.sources as s (s.source_id)}
+		<section class="grid gap-3">
+			<div class="flex flex-wrap items-baseline justify-between gap-2">
+				<h2 class="text-lg font-semibold">
+					{s.source_name}
+					{#if s.bundle_version}<span class="text-muted-foreground text-sm font-normal">{s.bundle_version}</span>{/if}
+				</h2>
+				{#if s.bundle_version}
+					<div class="flex gap-1">
+						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'defaults')}>Defaults</Button>
+						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'all')}>All</Button>
+						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'none')}>None</Button>
+					</div>
+				{/if}
+			</div>
+
+			{#if s.bundle_version === null}
+				<p class="text-muted-foreground rounded-lg border border-dashed p-6 text-center text-sm">
+					No bundle downloaded yet. Refresh this source on the <a class="underline" href="/sources">Patch sources</a> page.
+				</p>
+			{:else}
+				{#each shownSections(s) as group (group.title)}
+					<div class="grid gap-1">
+						{#if group.title}
+							<h3 class="text-muted-foreground px-1 text-xs font-medium tracking-wide uppercase">
+								{group.title}
+								<Badge variant="secondary" class="ml-1">{group.patches.length}</Badge>
+							</h3>
+						{/if}
+						<div class="bg-card divide-y rounded-lg border">
+							{#each group.patches as patch (patch.info.name)}
+								<SelectorPatch
+									{patch}
+									selected={draft[s.source_id].selected.has(patch.info.name)}
+									ontoggle={(on) => toggle(s.source_id, patch.info.name, on)}
+									bind:values={draft[s.source_id].options[patch.info.name]}
+									bind:files
+									ondeletefile={deleteFile}
+									packageName={sel.app.package_name}
+									targetVersion={sel.target_version}
+									skipped={isSkipped(patch, sel)}
+									profileId={sel.profile.id}
+									missingRequired={missing.has(patchKey(s.source_id, patch.info.name))}
+								/>
+							{/each}
+						</div>
+					</div>
+				{:else}
+					<p class="text-muted-foreground py-6 text-center text-sm">
+						{s.resolved.patches.length ? 'No patches match.' : 'This bundle has no patches for this app.'}
+					</p>
+				{/each}
+			{/if}
+		</section>
+	{/each}
+</div>

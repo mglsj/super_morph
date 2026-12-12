@@ -2,12 +2,16 @@
 
 pub mod api;
 pub mod app;
+pub mod apps;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod github;
 pub mod metadata;
 pub mod morphe;
+pub mod option_files;
+pub mod profiles;
+pub mod selection;
 pub mod sources;
 pub mod state;
 pub mod storage;
