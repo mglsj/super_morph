@@ -1,6 +1,7 @@
 //! JSON API under `/api`.
 
 pub mod auth;
+pub mod sources;
 
 use axum::{
     Router,
@@ -30,6 +31,14 @@ pub fn router() -> Router<AppState> {
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/sources", get(sources::list).post(sources::create))
+        .route(
+            "/sources/{id}",
+            get(sources::get).patch(sources::update).delete(sources::delete),
+        )
+        .route("/sources/{id}/refresh", post(sources::refresh))
+        .route("/sources/{id}/apply-update", post(sources::apply_update))
+        .route("/sources/{id}/bundle", get(sources::bundle))
         .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn(csrf_guard))
 }
@@ -51,7 +60,9 @@ impl FromRequestParts<AppState> for AdminSession {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar.get(SESSION_COOKIE).ok_or(ApiError::Unauthorized)?;
-        let admin = session_admin(&state.db, token.value()).await?.ok_or(ApiError::Unauthorized)?;
+        let admin = session_admin(&state.db, token.value())
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
         Ok(Self(admin))
     }
 }

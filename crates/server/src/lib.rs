@@ -5,6 +5,10 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod github;
+pub mod metadata;
+pub mod morphe;
+pub mod sources;
 pub mod state;
 pub mod storage;
 

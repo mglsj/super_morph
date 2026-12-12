@@ -32,7 +32,9 @@ pub struct Me {
 }
 
 pub async fn setup_status(State(state): State<AppState>) -> ApiResult<Json<SetupStatus>> {
-    Ok(Json(SetupStatus { needs_setup: !auth::admin_exists(&state.db).await? }))
+    Ok(Json(SetupStatus {
+        needs_setup: !auth::admin_exists(&state.db).await?,
+    }))
 }
 
 pub async fn setup(
@@ -54,9 +56,16 @@ pub async fn login(
     jar: CookieJar,
     Json(body): Json<Credentials>,
 ) -> ApiResult<(CookieJar, Json<Me>)> {
-    let admin = auth::check_login(&state.db, &body.username, &body.password).await?.ok_or(ApiError::Unauthorized)?;
+    let admin = auth::check_login(&state.db, &body.username, &body.password)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
     let token = auth::create_session(&state.db).await?;
-    Ok((jar.add(session_cookie(&state, token)), Json(Me { username: admin.username })))
+    Ok((
+        jar.add(session_cookie(&state, token)),
+        Json(Me {
+            username: admin.username,
+        }),
+    ))
 }
 
 pub async fn logout(State(state): State<AppState>, jar: CookieJar) -> ApiResult<(CookieJar, Json<serde_json::Value>)> {
@@ -68,7 +77,9 @@ pub async fn logout(State(state): State<AppState>, jar: CookieJar) -> ApiResult<
 }
 
 pub async fn me(AdminSession(admin): AdminSession) -> Json<Me> {
-    Json(Me { username: admin.username })
+    Json(Me {
+        username: admin.username,
+    })
 }
 
 fn session_cookie(state: &AppState, token: String) -> Cookie<'static> {

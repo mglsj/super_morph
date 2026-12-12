@@ -2,7 +2,7 @@
 
 A self-hosted server that downloads Android APKs, patches them with [Morphe](https://github.com/MorpheApp), and serves the results to devices on the local network. It replaces [AutoMorph](https://github.com/holjab/AutoMorph) with authentication, a full patch selector modelled on the Morphe Android manager, reliable version targeting, and a cleaner UI.
 
-**Stack:** Rust (axum) · SvelteKit (static SPA) · Tailwind v4 + shadcn-svelte · SQLite (sqlx) · Kotlin helper · Java 21 · Docker
+**Stack:** Rust (axum) · SvelteKit (static SPA) · Tailwind v4 + shadcn-svelte · SQLite (sqlx) · Java helper · Java 21 · Docker
 
 ---
 
@@ -38,7 +38,7 @@ A self-hosted server that downloads Android APKs, patches them with [Morphe](htt
 crates/server      axum API, worker, sources, scheduler
 crates/fdroid      F-Droid index generation + signing (split out if it grows)
 web/               SvelteKit (adapter-static), Tailwind v4, shadcn-svelte
-helper/            Kotlin/Gradle: loads .mpp, dumps metadata JSON
+helper/            Java: loads .mpp via the desktop jar, dumps metadata JSON
 docker/            multi-stage Dockerfile, compose.yaml
 docs/
 ```
@@ -47,15 +47,15 @@ TS API types are generated from Rust (`ts-rs` or `specta`).
 ## 3. Morphe integration
 
 - **Patching:** shell out to the official `morphe-desktop-*-all.jar` (`patch` subcommand) with `-p bundle.mpp`, `-e/-d`, `-O key=value` or `--options-file`, `--keystore …`, `--striplibs`, `-r result.json`, `-o out.apk`, `--exclusive`, `--force` only when allowed by profile.
-- **Metadata:** Kotlin helper run with the desktop jar on its classpath so it always uses the same `morphe-patcher` as the build. Outputs JSON per bundle:
+- **Metadata:** Java helper (`helper/`, compiled with plain `javac` against the desktop jar; no Gradle/Kotlin toolchain) run with the desktop jar on its classpath so it always uses the same `morphe-patcher` as the build. Outputs JSON per bundle:
   - patch: `name, description, default, category, compatiblePackages[{packageName, name, appIconColor, apkFileType, formFactor, signatures, targets[{version, versionCodes, isExperimental, minSdk}]}], options[]`
   - option: `key, title, description, required, type, default, values (presets), explicitKind (Folder/FilePath/Files/Image/Color/IntSlider/FloatSlider/IntRange/FloatRange), sliderBounds, allowedExtensions`
-- **Tool versions:** server downloads morphe-desktop releases from GitHub; admin UI shows current version, an **Update** button, and keeps previous jars for rollback.
+- **Tool versions:** the first time a jar is needed the server installs the latest stable morphe-desktop release (or uses `MORPHE_DESKTOP_JAR`). After that it never changes on its own: the admin UI (step 7) shows the current version, an **Update** button, and keeps previous jars for rollback.
 - JVM: per-job timeout + configurable `-Xmx` (Low-memory friendly).
 
 ## 4. Patch sources
 
-- Multiple Morphe-format `.mpp` sources, added by GitHub repo URL. Official Morphe source pre-configured and verified against `morphe-signing.pub`.
+- Multiple Morphe-format `.mpp` sources, added by GitHub repo URL. Bundles carry an Ed25519 signature (checked with `PatchBundleSignature.verify`). The official source is pre-pinned to the key in `morphe-signing.pub`; custom sources pin their signer on first fetch, and a later change of signer is rejected. Unsigned custom bundles are allowed but flagged.
 - Per-source **pre-release toggle**.
 - Each source is **pinned** to a resolved release; a newer release is detected and recorded → may trigger rebuilds.
 - ReVanced `.rvp` not supported.
@@ -153,8 +153,8 @@ keystore(id, purpose['apk'|'fdroid'], file_key, alias, created_at, backed_up_at)
 ```
 POST /api/setup                 first-run admin + optional backup restore
 POST /api/auth/login|logout     GET /api/auth/me
-GET/POST/PATCH/DELETE /api/sources[/:id]      POST /api/sources/:id/refresh
-GET  /api/sources/:id/patches?package=…
+GET/POST/PATCH/DELETE /api/sources[/:id]      POST /api/sources/:id/refresh|apply-update
+GET  /api/sources/:id/bundle   pinned bundle: manifest, per-app summaries, all patches (UI filters by app)
 GET/POST/PATCH/DELETE /api/apps[/:id]         POST /api/apps/:id/upload
 GET/POST/PATCH/DELETE /api/apps/:id/profiles[/:pid]
 GET/PUT /api/profiles/:pid/selection          POST …/selection/reset|defaults
@@ -180,7 +180,7 @@ GET /downloads  /repo/*  /obtainium.json  /healthz
 | # | Milestone | Contents |
 |---|-----------|----------|
 | 1 | Skeleton | Cargo workspace, axum, migrations, object_store, admin setup/login (+env bootstrap, reset-admin), SvelteKit shell w/ shadcn |
-| 2 | Sources | Patch sources CRUD, release fetching/pinning, signature check, Kotlin helper → metadata, patch browser |
+| 2 | Sources | Patch sources CRUD, release fetching/pinning, signature check, Java helper → metadata, patch browser |
 | 3 | Selector | Apps, profiles, full patch selector + option editor, seen-snapshot semantics, option file uploads, ABI checkboxes |
 | 4 | Builds | Manual APK upload, job queue, morphe-desktop invocation, SSE logs, build history, web downloads, keystore generation — **first usable release** |
 | 5 | Automation | Google Play source (gpapi spike first), version targeting, change detection + auto rebuild |
@@ -190,6 +190,6 @@ GET /downloads  /repo/*  /obtainium.json  /healthz
 ## 16. Open risks
 
 - `gpapi` split-APK support unverified → spike in M5; fallback `apkeep` binary.
-- Helper depends on `morphe-patcher` internals inside the desktop jar; API changes in Morphe may need helper updates — pin and test against each new desktop release before activating.
+- Helper depends on the `morphe-patcher` API inside the desktop jar (public classes: `PatchKt.loadPatchesFromJar`, `Patch`, `Option`, `Compatibility`, `PatchBundleManifest`, `PatchBundleSignature`); API changes in Morphe may need helper updates — pin and test against each new desktop release before activating.
 - Option schema fields in `patches-list.json` not verified verbatim; helper output (from the patcher itself) is the source of truth.
 - Distributing patched proprietary APKs: keep to LAN/personal use.

@@ -71,8 +71,10 @@ fn dummy_hash() -> &'static str {
 }
 
 pub async fn admin_exists(db: &SqlitePool) -> sqlx::Result<bool> {
-    let row: Option<(i64,)> =
-        sqlx::query_as("SELECT id FROM admin WHERE id = ?").bind(ADMIN_ID).fetch_optional(db).await?;
+    let row: Option<(i64,)> = sqlx::query_as("SELECT id FROM admin WHERE id = ?")
+        .bind(ADMIN_ID)
+        .fetch_optional(db)
+        .await?;
     Ok(row.is_some())
 }
 
@@ -94,13 +96,13 @@ async fn write_admin<'e>(
     };
     let now_ts = now();
     let res = sqlx::query(sql)
-    .bind(ADMIN_ID)
-    .bind(username)
-    .bind(password_hash)
-    .bind(now_ts)
-    .bind(now_ts)
-    .execute(db)
-    .await?;
+        .bind(ADMIN_ID)
+        .bind(username)
+        .bind(password_hash)
+        .bind(now_ts)
+        .bind(now_ts)
+        .execute(db)
+        .await?;
     Ok(res.rows_affected() == 1)
 }
 
@@ -126,8 +128,10 @@ pub async fn bootstrap_admin(db: &SqlitePool, username: Option<&str>, password: 
 /// current name is kept), creating the admin if needed. Ends every session.
 /// For lockout recovery from the CLI.
 pub async fn reset_admin(db: &SqlitePool, username: Option<&str>, password: &str) -> anyhow::Result<()> {
-    let current: Option<(String,)> =
-        sqlx::query_as("SELECT username FROM admin WHERE id = ?").bind(ADMIN_ID).fetch_optional(db).await?;
+    let current: Option<(String,)> = sqlx::query_as("SELECT username FROM admin WHERE id = ?")
+        .bind(ADMIN_ID)
+        .fetch_optional(db)
+        .await?;
     let username = username
         .map(str::to_owned)
         .or(current.map(|(name,)| name))
@@ -155,9 +159,9 @@ pub async fn check_login(db: &SqlitePool, username: &str, password: &str) -> any
             .fetch_optional(db)
             .await?;
     match row {
-        Some((id, name, hash)) if name == username.trim() => {
-            Ok(verify_password(password, &hash).await?.then_some(Admin { id, username: name }))
-        }
+        Some((id, name, hash)) if name == username.trim() => Ok(verify_password(password, &hash)
+            .await?
+            .then_some(Admin { id, username: name })),
         _ => {
             verify_password(password, dummy_hash()).await?;
             Ok(None)
@@ -176,7 +180,10 @@ pub async fn create_session(db: &SqlitePool) -> anyhow::Result<String> {
     rand::fill(&mut bytes);
     let token = hex::encode(bytes);
     let now_ts = now();
-    sqlx::query("DELETE FROM session WHERE expires_at <= ?").bind(now_ts).execute(db).await?;
+    sqlx::query("DELETE FROM session WHERE expires_at <= ?")
+        .bind(now_ts)
+        .execute(db)
+        .await?;
     sqlx::query("INSERT INTO session (token_hash, admin_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .bind(token_hash(&token))
         .bind(ADMIN_ID)
@@ -201,7 +208,10 @@ pub async fn session_admin(db: &SqlitePool, token: &str) -> sqlx::Result<Option<
 }
 
 pub async fn delete_session(db: &SqlitePool, token: &str) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM session WHERE token_hash = ?").bind(token_hash(token)).execute(db).await?;
+    sqlx::query("DELETE FROM session WHERE token_hash = ?")
+        .bind(token_hash(token))
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -212,9 +222,18 @@ mod tests {
     #[test]
     fn validates_credentials() {
         assert_eq!(validate_credentials("  bob ", "12345678").unwrap(), "bob");
-        assert!(matches!(validate_credentials("", "12345678"), Err(CredentialError::Username)));
-        assert!(matches!(validate_credentials(&"x".repeat(65), "12345678"), Err(CredentialError::Username)));
-        assert!(matches!(validate_credentials("bob", "1234567"), Err(CredentialError::Password)));
+        assert!(matches!(
+            validate_credentials("", "12345678"),
+            Err(CredentialError::Username)
+        ));
+        assert!(matches!(
+            validate_credentials(&"x".repeat(65), "12345678"),
+            Err(CredentialError::Username)
+        ));
+        assert!(matches!(
+            validate_credentials("bob", "1234567"),
+            Err(CredentialError::Password)
+        ));
     }
 
     #[test]

@@ -48,7 +48,9 @@ async fn main() -> anyhow::Result<()> {
             }
             let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
             tracing::info!("listening on http://{}", listener.local_addr()?);
-            axum::serve(listener, app::router(state)).with_graceful_shutdown(shutdown()).await?;
+            axum::serve(listener, app::router(state))
+                .with_graceful_shutdown(shutdown())
+                .await?;
         }
     }
     Ok(())

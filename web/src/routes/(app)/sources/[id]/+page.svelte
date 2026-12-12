@@ -1,0 +1,104 @@
+<script lang="ts">
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import PatchCard from '#lib/components/patches/patch-card.svelte';
+	import { cn } from '#lib/utils.js';
+	import { isUniversal, sections, type PackageFilter } from '#lib/patches.js';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import Search from '@lucide/svelte/icons/search';
+	import Globe from '@lucide/svelte/icons/globe';
+
+	let { data } = $props();
+	const bundle = $derived(data.bundle);
+
+	let filter = $state<PackageFilter>({ kind: 'all' });
+	let query = $state('');
+
+	const universalCount = $derived(bundle.patches.filter(isUniversal).length);
+	const shown = $derived(sections(bundle.patches, filter, query));
+	const shownCount = $derived(shown.reduce((n, s) => n + s.patches.length, 0));
+	const selectedName = $derived(filter.kind === 'package' ? filter.name : null);
+	const selectedPackage = $derived(bundle.packages.find((p) => p.package_name === selectedName) ?? null);
+
+	const chip = (active: boolean) =>
+		cn(
+			'flex items-center gap-2 rounded-full border px-3 py-1 text-sm transition-colors',
+			active ? 'bg-primary text-primary-foreground border-transparent' : 'hover:bg-muted'
+		);
+</script>
+
+<div class="mx-auto grid max-w-5xl gap-6">
+	<div>
+		<a href="/sources" class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm">
+			<ArrowLeft class="size-4" /> Patch sources
+		</a>
+		<h1 class="mt-2 text-2xl font-semibold tracking-tight">
+			{bundle.manifest?.name ?? bundle.source.name}
+			<span class="text-muted-foreground font-normal">{bundle.source.bundle?.version}</span>
+		</h1>
+		{#if bundle.manifest?.description}
+			<p class="text-muted-foreground mt-1">{bundle.manifest.description}</p>
+		{/if}
+	</div>
+
+	<div class="flex flex-wrap gap-2">
+		<button class={chip(filter.kind === 'all')} onclick={() => (filter = { kind: 'all' })}>
+			All <span class="opacity-70">{bundle.patches.length}</span>
+		</button>
+		{#each bundle.packages as pkg (pkg.package_name)}
+			<button
+				class={chip(filter.kind === 'package' && filter.name === pkg.package_name)}
+				onclick={() => (filter = { kind: 'package', name: pkg.package_name })}
+				title={pkg.package_name}
+			>
+				<span class="size-2.5 rounded-full" style:background-color={pkg.icon_color ?? 'currentColor'}></span>
+				{pkg.name ?? pkg.package_name}
+				<span class="opacity-70">{pkg.patch_count}</span>
+			</button>
+		{/each}
+		{#if universalCount}
+			<button class={chip(filter.kind === 'universal')} onclick={() => (filter = { kind: 'universal' })}>
+				<Globe class="size-3.5" /> Universal <span class="opacity-70">{universalCount}</span>
+			</button>
+		{/if}
+	</div>
+
+	{#if selectedPackage}
+		<div class="bg-muted/40 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border px-4 py-3 text-sm">
+			<span><span class="text-muted-foreground">Package</span> <code>{selectedPackage.package_name}</code></span>
+			<span>
+				<span class="text-muted-foreground">Recommended version</span>
+				<strong>{selectedPackage.recommended_version ?? 'any'}</strong>
+			</span>
+			<span class="flex flex-wrap items-center gap-1">
+				<span class="text-muted-foreground">Also supported</span>
+				{#each selectedPackage.versions.filter((v) => v.version !== selectedPackage.recommended_version).slice(0, 5) as v (v.version)}
+					<Badge variant="outline" class={v.experimental ? 'border-dashed' : ''}>
+						{v.version}{v.experimental ? ' · exp' : ''}
+					</Badge>
+				{/each}
+			</span>
+		</div>
+	{/if}
+
+	<div class="relative">
+		<Search class="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+		<Input class="pl-9" placeholder="Search patches by name or description" bind:value={query} />
+	</div>
+
+	{#if shownCount === 0}
+		<p class="text-muted-foreground py-10 text-center text-sm">No patches match.</p>
+	{/if}
+	{#each shown as section (section.title)}
+		<section class="grid gap-3">
+			{#if section.title}
+				<h2 class="text-muted-foreground text-sm font-medium tracking-wide uppercase">
+					{section.title} <span class="opacity-70">· {section.patches.length}</span>
+				</h2>
+			{/if}
+			{#each section.patches as patch (patch.name)}
+				<PatchCard {patch} packageName={selectedName} />
+			{/each}
+		</section>
+	{/each}
+</div>
