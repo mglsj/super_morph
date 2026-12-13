@@ -4,6 +4,10 @@
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
 	import { formatBytes, timeAgo } from '#lib/format.js';
 	import Download from '@lucide/svelte/icons/download';
+	import Copy from '@lucide/svelte/icons/copy';
+	import Check from '@lucide/svelte/icons/check';
+	import Package from '@lucide/svelte/icons/package';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
 	let { data } = $props();
 
@@ -13,6 +17,20 @@
 		for (const d of data.downloads) byApp.set(d.package_name, [...(byApp.get(d.package_name) ?? []), d]);
 		return [...byApp.values()];
 	});
+
+	/** The repo entry a download's build is listed under, if any. */
+	const repoApp = (buildId: number) => data.repo?.apps.find((a) => a.build_ids.includes(buildId));
+
+	/** `AB12 CD34 …`, as F-Droid shows fingerprints. */
+	const grouped = (hex: string) => hex.match(/.{1,4}/g)?.join(' ') ?? hex;
+
+	let copied = $state(false);
+	async function copyAddress() {
+		if (!data.repo) return;
+		await navigator.clipboard.writeText(data.repo.share_url);
+		copied = true;
+		setTimeout(() => (copied = false), 2000);
+	}
 </script>
 
 <svelte:head><title>Downloads · SuperMorph</title></svelte:head>
@@ -22,6 +40,52 @@
 		<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
 		<p class="text-muted-foreground text-sm">The latest patched build of each app.</p>
 	</div>
+
+	{#if data.repo}
+		{@const repo = data.repo}
+		<Card.Root>
+			<Card.Header>
+				<Card.Title class="flex items-center gap-2"><Package class="size-4" /> Get updates automatically</Card.Title>
+				<Card.Description>
+				Add this server to an app store on your phone and it offers every new build as an update.
+				</Card.Description>
+			</Card.Header>
+			<Card.Content class="grid gap-5">
+				<div class="grid gap-2">
+					<div class="font-medium">F-Droid, Droid-ify or Neo Store</div>
+					<div class="flex flex-wrap gap-2">
+						<Button href={repo.fdroid_link}>Add the repository</Button>
+						<Button variant="outline" onclick={copyAddress}>
+							{#if copied}<Check class="size-4" /> Copied{:else}<Copy class="size-4" /> Copy address{/if}
+						</Button>
+					</div>
+					<div class="text-muted-foreground text-sm">
+						Or add it by hand: <span class="text-foreground font-mono break-all">{repo.address}</span>, and check the
+						fingerprint:
+					</div>
+					<div class="bg-muted rounded-md px-3 py-2 font-mono text-xs break-all" title="SHA-256 of the repository's signing key">
+						{grouped(repo.fingerprint)}
+					</div>
+				</div>
+				<div class="grid gap-2 border-t pt-4">
+					<div class="font-medium">Obtainium</div>
+					<div class="text-muted-foreground text-sm">
+						Use “Add to Obtainium” on an app below, or import all of them (Obtainium: Import/Export, Obtainium
+						import).
+					</div>
+					<div>
+						<Button variant="outline" href={repo.obtainium_url} download><Download class="size-4" /> Obtainium import file</Button>
+					</div>
+				</div>
+				{#each repo.conflicts as conflict, i (i)}
+					<div class="flex items-start gap-2 text-sm text-amber-600 dark:text-amber-400">
+						<TriangleAlert class="mt-0.5 size-4 shrink-0" />
+						{conflict}
+					</div>
+				{/each}
+			</Card.Content>
+		</Card.Root>
+	{/if}
 
 	{#if apps.length === 0}
 		<p class="text-muted-foreground">Nothing has been built yet.</p>
@@ -52,6 +116,9 @@
 							</div>
 							<div class="text-muted-foreground truncate font-mono text-xs" title="SHA-256">{d.sha256}</div>
 						</div>
+						{#if repoApp(d.build_id)}
+							<Button variant="outline" href={repoApp(d.build_id)?.obtainium_link}>Add to Obtainium</Button>
+						{/if}
 						<Button href={d.url} download><Download class="size-4" /> Download</Button>
 					</div>
 				{/each}

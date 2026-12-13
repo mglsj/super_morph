@@ -194,6 +194,22 @@
 						/>
 						<Label for="enabled-{s.profile.id}">Build this profile automatically</Label>
 					</div>
+					<div class="flex items-center gap-3">
+						<Switch
+							id="publish-{s.profile.id}"
+							checked={s.profile.publish}
+							onCheckedChange={async (v) => {
+								const p = await withToast(() => api().updateProfile(s.profile.id, { publish: v }));
+								if (!p) return;
+								s.profile = p;
+								// The server unpublishes the app's other profiles.
+								if (v) for (const o of selections) if (o !== s) o.profile.publish = false;
+							}}
+						/>
+						<Label for="publish-{s.profile.id}" title="Its last 3 builds are listed in the F-Droid repo, for F-Droid clients and Obtainium. One profile per app.">
+							Publish to the F-Droid repo
+						</Label>
+					</div>
 					<Button
 						variant="ghost"
 						size="sm"

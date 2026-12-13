@@ -38,6 +38,7 @@ pub struct AppState {
     pub bundle_cache: Arc<Mutex<HashMap<String, Arc<BundleMetadata>>>>,
     pub builds: Arc<crate::builds::Builds>,
     pub checks: Arc<crate::automation::Checks>,
+    pub repo: Arc<crate::repo::Repo>,
 }
 
 impl AppState {
@@ -98,6 +99,7 @@ impl AppState {
             bundle_cache: Default::default(),
             builds: Default::default(),
             checks: Default::default(),
+            repo: Default::default(),
         })
     }
 }

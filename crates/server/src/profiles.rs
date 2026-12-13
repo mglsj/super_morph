@@ -69,6 +69,7 @@ struct ProfileRow {
     allow_experimental: bool,
     allow_force: bool,
     abis: String,
+    publish: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -84,12 +85,14 @@ pub struct ProfileView {
     pub allow_force: bool,
     pub abis: Vec<Abi>,
     pub source_ids: Vec<i64>,
+    /// Whether its builds go into the F-Droid repo; one profile per app.
+    pub publish: bool,
 }
 
 macro_rules! select_profiles {
     ($rest:literal) => {
         concat!(
-            "SELECT id, app_id, name, enabled, version_mode, pinned_version, allow_experimental, allow_force, abis ",
+            "SELECT id, app_id, name, enabled, version_mode, pinned_version, allow_experimental, allow_force, abis, publish ",
             "FROM profile ",
             $rest
         )
@@ -123,6 +126,7 @@ async fn view(db: &SqlitePool, p: ProfileRow) -> Result<ProfileView> {
         allow_force: p.allow_force,
         abis: serde_json::from_str(&p.abis).context("stored ABIs are unreadable")?,
         source_ids,
+        publish: p.publish,
     })
 }
 
@@ -144,7 +148,10 @@ pub(crate) async fn list_for_app(db: &SqlitePool, app_id: i64) -> Result<Vec<Pro
 
 async fn insert(tx: &mut Transaction<'_, Sqlite>, app_id: i64, name: &str) -> Result<i64> {
     let res = sqlx::query(
-        "INSERT INTO profile (app_id, name, created_at) VALUES (?, ?, unixepoch()) ON CONFLICT(app_id, name) DO NOTHING",
+        // Published if no other profile of the app is.
+        "INSERT INTO profile (app_id, name, created_at, publish)
+         VALUES (?1, ?2, unixepoch(), NOT EXISTS (SELECT 1 FROM profile WHERE app_id = ?1 AND publish = 1))
+         ON CONFLICT(app_id, name) DO NOTHING",
     )
     .bind(app_id)
     .bind(name)
@@ -280,6 +287,9 @@ pub struct ProfileUpdate {
     pub abis: Option<Vec<Abi>>,
     #[ts(optional)]
     pub source_ids: Option<Vec<i64>>,
+    /// Turning it on turns it off for the app's other profiles.
+    #[ts(optional)]
+    pub publish: Option<bool>,
 }
 
 pub async fn update(db: &SqlitePool, id: i64, u: ProfileUpdate) -> Result<ProfileView> {
@@ -318,9 +328,16 @@ pub async fn update(db: &SqlitePool, id: i64, u: ProfileUpdate) -> Result<Profil
         }
         set_sources(&mut tx, id, &ids).await?;
     }
+    if u.publish == Some(true) {
+        sqlx::query("UPDATE profile SET publish = 0 WHERE app_id = ? AND id != ?")
+            .bind(p.app_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let res = sqlx::query(
         "UPDATE profile SET name = ?, enabled = ?, version_mode = ?, pinned_version = ?, allow_experimental = ?,
-             allow_force = ?, abis = ? WHERE id = ?",
+             allow_force = ?, abis = ?, publish = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(u.enabled.unwrap_or(p.enabled))
@@ -329,6 +346,7 @@ pub async fn update(db: &SqlitePool, id: i64, u: ProfileUpdate) -> Result<Profil
     .bind(u.allow_experimental.unwrap_or(p.allow_experimental))
     .bind(u.allow_force.unwrap_or(p.allow_force))
     .bind(serde_json::to_string(&abis).context("encoding ABIs")?)
+    .bind(u.publish.unwrap_or(p.publish))
     .bind(id)
     .execute(&mut *tx)
     .await;
@@ -356,6 +374,16 @@ pub async fn delete(state: &AppState, id: i64) -> Result<()> {
         .await?;
     if res.rows_affected() == 0 {
         return Err(ApiError::Conflict("an app keeps at least one profile"));
+    }
+    if profile.publish {
+        // The app stays in the F-Droid repo, through its first profile.
+        sqlx::query(
+            "UPDATE profile SET publish = 1 WHERE id = (SELECT MIN(id) FROM profile WHERE app_id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM profile WHERE app_id = ?1 AND publish = 1)",
+        )
+        .bind(profile.app_id)
+        .execute(&state.db)
+        .await?;
     }
     option_files::delete_unreferenced(state, keys).await;
     builds.remove(state).await;

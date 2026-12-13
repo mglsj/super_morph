@@ -60,22 +60,25 @@ import java.util.Set;
  * java -cp morphe-desktop-all.jar:supermorph-helper.jar app.supermorph.helper.Main dump patches.mpp
  * java -cp morphe-desktop-all.jar:supermorph-helper.jar app.supermorph.helper.Main inspect app.apk
  * SUPERMORPH_KEYSTORE_PASSWORD=… java -cp … app.supermorph.helper.Main new-keystore out.keystore Alias
+ * SUPERMORPH_KEYSTORE_PASSWORD=… java -cp … app.supermorph.helper.Main finish unsigned.apk out.apk <versionCode|keep> app.keystore Alias
+ * SUPERMORPH_KEYSTORE_PASSWORD=… java -cp … app.supermorph.helper.Main sign-jar index-v1.json index-v1.json index-v1.jar repo.keystore Alias
  * </pre>
  *
  * Exit codes: 0 ok, 1 failure (message on stderr), 2 usage.
  */
 public final class Main {
     /** Bumped whenever the JSON shape changes; the server checks it. */
-    static final int SCHEMA = 1;
+    static final int SCHEMA = 2;
 
     public static void main(String[] args) {
         boolean ok = switch (args.length > 0 ? args[0] : "") {
             case "dump", "inspect" -> args.length == 2;
             case "new-keystore" -> args.length == 3;
+            case "finish", "sign-jar" -> args.length == 6;
             default -> false;
         };
         if (!ok) {
-            System.err.println("usage: dump <bundle.mpp> | inspect <app.apk|apkm|xapk|apks> | new-keystore <out> <alias>");
+            System.err.println("usage: dump <bundle.mpp> | inspect <app.apk|apkm|xapk|apks> | new-keystore <out> <alias> | finish <in.apk> <out.apk> <versionCode|keep> <keystore> <alias> | sign-jar <file> <entry> <out.jar> <keystore> <alias>");
             System.exit(2);
         }
         // Patch loading may log to stdout; keep stdout for our JSON only.
@@ -84,8 +87,14 @@ public final class Main {
         try {
             File file = new File(args[1]);
             Map<String, Object> result;
+            String password = System.getenv("SUPERMORPH_KEYSTORE_PASSWORD");
             if (args[0].equals("new-keystore")) {
-                result = newKeystore(file, args[2], System.getenv("SUPERMORPH_KEYSTORE_PASSWORD"));
+                result = newKeystore(file, args[2], password);
+            } else if (args[0].equals("finish")) {
+                Integer code = args[3].equals("keep") ? null : Integer.valueOf(args[3]);
+                result = Publish.finish(file, new File(args[2]), code, new File(args[4]), args[5], password);
+            } else if (args[0].equals("sign-jar")) {
+                result = Publish.signJar(file, args[2], new File(args[3]), new File(args[4]), args[5], password);
             } else {
                 if (!file.isFile()) throw new IllegalArgumentException("not a file: " + file);
                 result = args[0].equals("dump") ? dump(file) : inspect(file);

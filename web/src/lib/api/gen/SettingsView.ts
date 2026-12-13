@@ -3,5 +3,6 @@ import type { Automation } from "./Automation";
 import type { CheckReport } from "./CheckReport";
 import type { PlayAccountView } from "./PlayAccountView";
 import type { PlayDevice } from "./PlayDevice";
+import type { RepoSettings } from "./RepoSettings";
 
-export type SettingsView = { automation: Automation, play: PlayAccountView | null, play_devices: Array<PlayDevice>, last_check: CheckReport | null, };
+export type SettingsView = { automation: Automation, play: PlayAccountView | null, play_devices: Array<PlayDevice>, last_check: CheckReport | null, repo: RepoSettings, };

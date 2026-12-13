@@ -120,7 +120,10 @@
 			<dl class="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
 				<div>
 					<dt class="text-muted-foreground">App version</dt>
-					<dd class="font-medium">{build.app_version ?? '—'}</dd>
+					<dd class="font-medium">
+						{build.app_version ?? '—'}
+						{#if build.version_code}<span class="text-muted-foreground font-normal" title="Version code: raised for each rebuild of a version, so phones see it as an update">· code {build.version_code}</span>{/if}
+					</dd>
 				</div>
 				<div>
 					<dt class="text-muted-foreground">Patch bundles</dt>

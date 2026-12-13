@@ -4,6 +4,7 @@ pub mod apps;
 pub mod auth;
 pub mod builds;
 pub mod profiles;
+pub mod repo;
 pub mod settings;
 pub mod sources;
 
@@ -86,6 +87,8 @@ pub fn router() -> Router<AppState> {
         .route("/events", get(builds::events))
         .route("/keystore", get(builds::keystore))
         .route("/public/downloads", get(builds::downloads))
+        .route("/public/repo", get(repo::info))
+        .route("/settings/repo", put(repo::set_settings))
         .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn(csrf_guard))
 }

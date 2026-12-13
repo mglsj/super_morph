@@ -426,21 +426,20 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     let options = plan::options_file(&sources, &planned.enabled, &files);
     tokio::fs::write(&options_file, serde_json::to_vec_pretty(&options)?).await?;
 
-    let signing = signing::apk_signing(state, work).await?;
+    let signing = signing::keystore(state, work, signing::Purpose::Apk).await?;
     let tool_version = state.services.patch_tool.version().await?;
     job.log(format!("morphe-desktop {tool_version}"));
     outcome.tool_version = Some(tool_version);
 
-    let output = work.join("out.apk");
+    let unsigned = work.join("unsigned.apk");
     let run = PatchRun {
         apk: input,
         bundles: bundle_paths,
         options_file,
-        signing,
         keep_abis: abis,
         force: rules.force,
         work_dir: work.clone(),
-        output: output.clone(),
+        output: unsigned.clone(),
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let patching = state.services.patch_tool.patch(&run, tx, job.cancel.clone());
@@ -455,17 +454,34 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     if !report.success {
         bail!("{}", report.failure_reason.as_deref().unwrap_or("patching failed"));
     }
-    if !tokio::fs::try_exists(&output).await? {
+    if !tokio::fs::try_exists(&unsigned).await? {
         bail!("morphe-desktop reported success but wrote no APK");
+    }
+
+    let version_code = next_version_code(state, sel.app.id, &apk).await?;
+    let output = work.join("out.apk");
+    let built = state
+        .services
+        .patch_tool
+        .finish(&unsigned, &output, version_code, &signing)
+        .await?;
+    match version_code {
+        Some(code) => job.log(format!(
+            "Version code {code} (raised from {}, so app stores offer this rebuild as an update)",
+            apk.version_code.unwrap_or_default()
+        )),
+        None => job.log(format!("Version code {}", built.version_code)),
     }
 
     let (sha256, size) = hash_file(&output).await?;
     let name = artifact_name(&sel, &apk.version);
     let key = format!("builds/{package}/{}/{name}", job.id);
     state.storage.put_file(&key, &output).await?;
-    sqlx::query("UPDATE build SET sha256 = ?, size = ? WHERE id = ?")
+    sqlx::query("UPDATE build SET sha256 = ?, size = ?, version_code = ?, built_apk = ? WHERE id = ?")
         .bind(&sha256)
         .bind(size as i64)
+        .bind(built.version_code)
+        .bind(serde_json::to_string(&built)?)
         .bind(job.id)
         .execute(&state.db)
         .await?;
@@ -475,6 +491,31 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     ));
     outcome.artifact = Some(Artifact { key, name });
     Ok(())
+}
+
+/// The version code for a build of `apk`: never lower than any earlier
+/// build of the app (any profile, any version), so phones always see a new
+/// build as an update: a rebuild with new patches, a switch of the
+/// published profile, or an app whose next release bumps its code by less
+/// than the rebuilds did. `None` keeps the APK's own code, when it is
+/// already higher than everything built.
+async fn next_version_code(state: &AppState, app_id: i64, apk: &ApkFileView) -> anyhow::Result<Option<i64>> {
+    let Some(base) = apk.version_code else {
+        return Ok(None);
+    };
+    let highest: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(b.version_code) FROM build b JOIN profile p ON p.id = b.profile_id
+         WHERE p.app_id = ? AND b.status = ?",
+    )
+    .bind(app_id)
+    .bind(BuildStatus::Succeeded)
+    .fetch_one(&state.db)
+    .await?;
+    // Android version codes are positive 32-bit numbers.
+    Ok(highest
+        .filter(|&h| h >= base)
+        .map(|h| h + 1)
+        .filter(|&c| c <= i64::from(i32::MAX)))
 }
 
 /// Architectures to keep; `None` keeps them all (also for an empty list,

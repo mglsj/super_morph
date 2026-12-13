@@ -150,11 +150,14 @@ pub async fn events(
 pub struct KeystoreStatus {
     /// `None` until the first build creates it.
     pub apk: Option<KeystoreView>,
+    /// Signs the F-Droid repo index; `None` until the repo is first read.
+    pub fdroid: Option<KeystoreView>,
 }
 
 pub async fn keystore(_: AdminSession, State(state): State<AppState>) -> ApiResult<Json<KeystoreStatus>> {
     Ok(Json(KeystoreStatus {
-        apk: signing::get(&state.db).await?,
+        apk: signing::get(&state.db, signing::Purpose::Apk).await?,
+        fdroid: signing::get(&state.db, signing::Purpose::Fdroid).await?,
     }))
 }
 
@@ -178,7 +181,7 @@ pub async fn artifact(_: AdminSession, State(state): State<AppState>, Path(id): 
     serve_apk(&state, artifact).await
 }
 
-async fn serve_apk(state: &AppState, Artifact { key, name }: Artifact) -> ApiResult<Response> {
+pub(crate) async fn serve_apk(state: &AppState, Artifact { key, name }: Artifact) -> ApiResult<Response> {
     let (size, stream) = state.storage.get_stream(&key).await?;
     let disposition =
         HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).map_err(|e| ApiError::Internal(e.into()))?;

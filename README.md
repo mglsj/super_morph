@@ -2,7 +2,7 @@
 
 Self-hosted server that downloads Android apps, patches them with [Morphe](https://github.com/MorpheApp), and serves the results to your devices. See [docs/PLAN.md](docs/PLAN.md) for the full design.
 
-**Status:** build step 5: patch sources, apps with build profiles and a full patch selector, builds with live logs, and a public download page at `/downloads`. APKs are uploaded, or downloaded from Google Play (latest version) or APKPure (older versions). Every few hours the server checks for new patch releases and app versions and rebuilds what changed. Signed F-Droid repo and Obtainium feed come in step 6.
+**Status:** build step 6: patch sources, apps with build profiles and a full patch selector, builds with live logs, and a public download page at `/downloads`. APKs are uploaded, or downloaded from Google Play (latest version) or APKPure (older versions). Every few hours the server checks for new patch releases and app versions and rebuilds what changed. Phones get the builds as updates through a signed F-Droid repo or Obtainium.
 
 ## APK sources
 
@@ -13,6 +13,16 @@ Each app takes its original APKs from uploads only, Google Play, APKPure, or Goo
 - **Signing keys are pinned.** The first APK of an app (uploaded or downloaded) records its signing certificate; any later APK signed with another key is refused, so a tampered mirror download can't get in. Key rotation (an APK whose lineage includes the pinned key) is accepted. If a developer really changes keys, forget the key on the app page.
 
 With the profile set to **Recommended**, builds target the patch bundle's recommended version when it can be had (stored or offered by a store), otherwise the supported version with the most patches that can.
+
+## Getting updates on phones
+
+The Downloads page (`/downloads`, public) lists the latest build of each profile, and how to add the server to an app store:
+
+- **F-Droid repo** at `/repo`, for F-Droid, Droid-ify and Neo Store: "Add the repository" opens the client with the address and fingerprint filled in. The index (v1 and v2, as fdroidserver writes them) is signed with the repo's own key, made the first time the repo is read. Each app's **published** profile (a switch on the app page; one per app, the first by default) contributes its last 3 builds, so a bad build can be rolled back from the phone.
+- **Obtainium**: "Add to Obtainium" per app, or the import file at `/obtainium.json`. Apps are followed through the F-Droid repo by version code.
+- **Version codes.** A patched APK keeps the original app's version code, so a rebuild with new patches would look like the installed app. SuperMorph gives each build a version code above every earlier build of the app (1.0 code 100, rebuilt: 101, 102, …; a release whose own code is higher keeps it) and signs the APK after, so app stores offer every rebuild as an update.
+
+The repo's address comes from `BASE_URL` when set, otherwise from the address the page was opened with. Name and description are on the Settings page.
 
 ## Development
 

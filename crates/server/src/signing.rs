@@ -1,5 +1,7 @@
-//! The keystore every patched APK is signed with. Created the first time a
-//! build needs it; replacing it (step 7) breaks updates of installed apps.
+//! Signing keys, each created the first time it is needed: one for every
+//! patched APK (replacing it, step 7, breaks updates of installed apps) and
+//! one for the F-Droid repo index (its fingerprint is how phones trust the
+//! repo).
 
 use std::path::Path;
 
@@ -9,9 +11,30 @@ use ts_rs::TS;
 
 use crate::{AppState, error::ApiResult, morphe::Signing};
 
-const APK: &str = "apk";
 const ALIAS: &str = "SuperMorph";
-const KEY: &str = "keystores/apk.keystore";
+
+/// What a key signs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Apk,
+    Fdroid,
+}
+
+impl Purpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Apk => "apk",
+            Purpose::Fdroid => "fdroid",
+        }
+    }
+
+    fn storage_key(self) -> String {
+        format!("keystores/{}.keystore", self.as_str())
+    }
+}
+
+/// Serializes creating keys, so two callers can't both make one.
+static CREATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
 #[ts(export)]
@@ -23,25 +46,37 @@ pub struct KeystoreView {
     pub backed_up_at: Option<i64>,
 }
 
-/// The APK keystore, if one has been created.
-pub async fn get(db: &SqlitePool) -> ApiResult<Option<KeystoreView>> {
+/// The keystore for `purpose`, if one has been created.
+pub async fn get(db: &SqlitePool, purpose: Purpose) -> ApiResult<Option<KeystoreView>> {
     Ok(
         sqlx::query_as("SELECT alias, certificate_sha256, created_at, backed_up_at FROM keystore WHERE purpose = ?")
-            .bind(APK)
+            .bind(purpose.as_str())
             .fetch_optional(db)
             .await?,
     )
 }
 
-/// Writes the APK keystore into `dir`, creating it first if there is none.
-/// Only the build worker calls this, so creation never races.
-pub(crate) async fn apk_signing(state: &AppState, dir: &Path) -> anyhow::Result<Signing> {
-    let keystore = dir.join("signing.keystore");
-    let row: Option<(String, String, String)> =
-        sqlx::query_as("SELECT file_key, alias, password FROM keystore WHERE purpose = ?")
-            .bind(APK)
-            .fetch_optional(&state.db)
-            .await?;
+/// Writes the keystore for `purpose` into `dir`, creating it first if
+/// there is none.
+pub(crate) async fn keystore(state: &AppState, dir: &Path, purpose: Purpose) -> anyhow::Result<Signing> {
+    let keystore = dir.join(format!("{}.keystore", purpose.as_str()));
+    let find = || {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT file_key, alias, password FROM keystore WHERE purpose = ?",
+        )
+        .bind(purpose.as_str())
+        .fetch_optional(&state.db)
+    };
+    let mut row = find().await?;
+    let _creating = match row {
+        Some(_) => None,
+        None => {
+            let guard = CREATING.lock().await;
+            // Another caller may have made it while this one waited.
+            row = find().await?;
+            Some(guard)
+        }
+    };
     let (alias, password) = match row {
         Some((key, alias, password)) => {
             state.storage.get_to_file(&key, &keystore).await?;
@@ -54,21 +89,23 @@ pub(crate) async fn apk_signing(state: &AppState, dir: &Path) -> anyhow::Result<
                 .patch_tool
                 .new_keystore(&keystore, ALIAS, &password)
                 .await?;
-            state.storage.put_file(KEY, &keystore).await?;
+            let key = purpose.storage_key();
+            state.storage.put_file(&key, &keystore).await?;
             sqlx::query(
                 "INSERT INTO keystore (purpose, file_key, alias, password, certificate_sha256, created_at)
                  VALUES (?, ?, ?, ?, ?, unixepoch())",
             )
-            .bind(APK)
-            .bind(KEY)
+            .bind(purpose.as_str())
+            .bind(&key)
             .bind(ALIAS)
             .bind(&password)
             .bind(&made.certificate_sha256)
             .execute(&state.db)
             .await?;
             tracing::info!(
+                purpose = purpose.as_str(),
                 certificate = made.certificate_sha256,
-                "created the APK signing keystore"
+                "created a signing keystore"
             );
             (ALIAS.to_string(), password)
         }

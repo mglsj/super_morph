@@ -15,6 +15,8 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api", api::router())
         .route("/dl/{id}/{name}", get(api::builds::download_file))
+        .route("/repo/{name}", get(api::repo::file))
+        .route("/obtainium.json", get(api::repo::obtainium))
         .fallback_service(spa)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

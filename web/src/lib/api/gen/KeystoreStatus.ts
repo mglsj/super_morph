@@ -5,4 +5,8 @@ export type KeystoreStatus = {
 /**
  * `None` until the first build creates it.
  */
-apk: KeystoreView | null, };
+apk: KeystoreView | null, 
+/**
+ * Signs the F-Droid repo index; `None` until the repo is first read.
+ */
+fdroid: KeystoreView | null, };

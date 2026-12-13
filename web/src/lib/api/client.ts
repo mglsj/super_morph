@@ -20,6 +20,8 @@ import type { PlaySignIn } from './gen/PlaySignIn.js';
 import type { ProfileSelection } from './gen/ProfileSelection.js';
 import type { ProfileUpdate } from './gen/ProfileUpdate.js';
 import type { ProfileView } from './gen/ProfileView.js';
+import type { RepoInfo } from './gen/RepoInfo.js';
+import type { RepoSettings } from './gen/RepoSettings.js';
 import type { SelectionUpdate } from './gen/SelectionUpdate.js';
 import type { SettingsView } from './gen/SettingsView.js';
 import type { SetupStatus } from './gen/SetupStatus.js';
@@ -124,8 +126,10 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	setPlay: (p: PlaySignIn) => request<SettingsView>(fetchFn, 'PUT', '/settings/play', p),
 	removePlay: () => request<SettingsView>(fetchFn, 'DELETE', '/settings/play'),
 	check: () => request<CheckReport>(fetchFn, 'POST', '/check'),
+	setRepoSettings: (r: RepoSettings) => request<RepoSettings>(fetchFn, 'PUT', '/settings/repo', r),
 
-	downloads: () => request<Download[]>(fetchFn, 'GET', '/public/downloads')
+	downloads: () => request<Download[]>(fetchFn, 'GET', '/public/downloads'),
+	repo: () => request<RepoInfo>(fetchFn, 'GET', '/public/repo')
 });
 
 /** `?a=1&b=2` from the defined values, or `''`. */

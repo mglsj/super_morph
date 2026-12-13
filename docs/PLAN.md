@@ -121,8 +121,9 @@ Per app (`apk_source`): **upload** only, **play**, **apkpure**, or **auto** (Pla
 ## 10. Distribution
 
 - **Web**: public download page (`/downloads`, data from `GET /api/public/downloads`) listing the latest succeeded build of each enabled profile, with checksums; files at `/dl/<build id>/<App-version-Profile>.apk`, served only for those listed builds. History stays in the admin UI (`GET /api/builds/:id/apk`, admin only).
-- **F-Droid repo**: properly **signed** index (v1 jar + v2 entry) → works with stock F-Droid, Droid-ify, Neo Store, Obtainium.
-- **Obtainium** export JSON.
+- **F-Droid repo** at `/repo`: index-v1.json/.jar and entry.json/.jar + index-v2.json in fdroidserver 2.x's format (version 20002), the jars JAR-signed (SHA256withRSA) with the repo's own key (`keystore` purpose `fdroid`, made on first read); the fingerprint is the SHA-256 of its certificate. Works with stock F-Droid, Droid-ify, Neo Store, Obtainium. Each app's **published** profile (`profile.publish`, one per app, the first by default) contributes its last 3 succeeded builds; APKs are `/repo/<package>_<versionCode>.apk`. Indexes are made on demand and cached until the listed builds, name or address change. Address: `BASE_URL/repo`, else from the request's `Host` (indexes are kept for up to 4 addresses; more reuse one, so made-up hosts can't make it sign endlessly). App icons in the index are left for later. Deleting the published profile publishes the app's first remaining one.
+- **Version codes**: patched APKs keep the original's code, so a patch-only rebuild wouldn't be an update. morphe-desktop writes an unsigned APK; the helper's `finish` sets the version code (never lower than any earlier succeeded build of the app, from any profile: one more than the highest when the APK's own code isn't already above it, so rebuilds, a switch of the published profile and releases that bump their code by little all reach phones as updates) by rewriting only AndroidManifest.xml in place, then signs as morphe-desktop would, and reports what the index needs (package, versions, SDKs, permissions, ABIs, signer; `build.output`).
+- **Obtainium** import file at `/obtainium.json` and per-app `obtainium://app` links: each app follows the F-Droid repo (`overrideSource: FDroidRepo`) with `useVersionCodeAsOSVersion`, so raised version codes count as updates.
 - Artifacts served by streaming from local storage or via signed S3 URLs.
 
 ## 11. Storage & config
@@ -146,7 +147,7 @@ app(id, package_name, name, icon_color, apk_source['upload'|'play'|'apkpure'|'au
     signer_sha256, checked_at, check_error)
 store_version(app_id, store, version, version_code, seen_at)   -- offered at the last check
 profile(id, app_id, name, enabled, version_mode, pinned_version,
-        allow_experimental, allow_force, abis_json)
+        allow_experimental, allow_force, abis_json, publish)
 profile_source(profile_id, source_id)            -- which bundles apply
 selected_patch(profile_id, bundle_source_id, patch_name)
 seen_patch(profile_id, bundle_source_id, patch_name)
@@ -154,7 +155,7 @@ option_value(profile_id, bundle_source_id, patch_name, key, value_json)
 option_file(id, file_key, original_name, sha256)
 apk_file(id, app_id, version, version_code, min_sdk, architectures_json, is_bundle,
          original_name, file_key, sha256, size, uploaded_at, origin, signers_json)
-build(id, profile_id, trigger, status, apk_file_id, app_version, target_version, fingerprint, plan_json
+build(id, profile_id, trigger, status, apk_file_id, app_version, target_version, fingerprint, version_code, output_json, plan_json
       (bundles, patches + options, skipped, abis, force), tool_version, report_json,
       error, artifact_key, artifact_name, sha256, size, log_key,
       queued_at, started_at, finished_at)          -- job and record in one
@@ -180,11 +181,13 @@ GET/DELETE /api/builds/:id   GET …/log|apk   POST …/rebuild|cancel   GET /ap
 GET  /api/events                              SSE
 GET /api/settings   PUT /api/settings/automation   PUT/DELETE /api/settings/play {email, oauth_token, device?}
 POST /api/check                 full update check now (409 while one runs)
+PUT /api/settings/repo {name, description}   PATCH /api/profiles/:pid {publish}
 /api/settings/keystore (upload/export, step 7)
 GET/POST /api/tools/morphe      (versions, update, activate)
 GET  /api/backup                POST /api/backup/restore
 — public —
-GET /downloads  /api/public/downloads  /dl/:build/:file  /repo/*  /obtainium.json  /healthz
+GET /downloads  /api/public/downloads  /api/public/repo (address, fingerprint, links)  /dl/:build/:file
+GET /repo/{index-v1.jar,index-v1.json,entry.jar,entry.json,index-v2.json,<package>_<code>.apk}  /obtainium.json  /healthz
 ```
 
 ## 14. Quality
@@ -203,7 +206,7 @@ GET /downloads  /api/public/downloads  /dl/:build/:file  /repo/*  /obtainium.jso
 | 3 | Selector | Apps, profiles, full patch selector + option editor, seen-snapshot semantics, option file uploads, ABI checkboxes |
 | 4 | Builds | Manual APK upload, job queue, morphe-desktop invocation, SSE logs, build history, web downloads, keystore generation — **first usable release** |
 | 5 | Automation | Google Play + APKPure sources, signer pinning, version targeting, change detection + auto rebuild |
-| 6 | Distribution | Signed F-Droid repo, Obtainium feed |
+| 6 | Distribution | Signed F-Droid repo, Obtainium feed, version codes raised per rebuild |
 | 7 | Polish | Encrypt DB secrets (keystore password, Play token) with `SECRET_KEY`, S3 backend, keystore upload/export, backup/restore, retention pruning, morphe-desktop update/rollback |
 
 ## 16. Open risks
@@ -211,4 +214,6 @@ GET /downloads  /api/public/downloads  /dl/:build/:file  /repo/*  /obtainium.jso
 - APKPure's API is unofficial and may change or break; signer pinning keeps a bad download out, and uploads still work. Play needs a spare account that Google may lock. Split APKs from Play were checked end to end with YouTube (base + 3 splits packed into an `.apks`, merged by morphe-desktop).
 - Helper depends on the `morphe-patcher` API inside the desktop jar (public classes: `PatchKt.loadPatchesFromJar`, `Patch`, `Option`, `Compatibility`, `PatchBundleManifest`, `PatchBundleSignature`); API changes in Morphe may need helper updates — pin and test against each new desktop release before activating.
 - Option schema fields in `patches-list.json` not verified verbatim; helper output (from the patcher itself) is the source of truth.
+- Raised version codes run ahead of the app's own: after rebuilds, a sideloaded official APK of the same version looks older. Harmless (it is signed differently, so it can't replace the patched app anyway).
+- Disabled profiles (not built automatically) also leave the repo and the downloads page; publish a profile that builds.
 - Distributing patched proprietary APKs: keep to LAN/personal use.

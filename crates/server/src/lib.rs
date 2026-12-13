@@ -14,6 +14,7 @@ pub mod metadata;
 pub mod morphe;
 pub mod option_files;
 pub mod profiles;
+pub mod repo;
 pub mod selection;
 pub mod settings;
 pub mod signing;

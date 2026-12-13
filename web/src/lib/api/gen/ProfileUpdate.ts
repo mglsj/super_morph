@@ -6,4 +6,8 @@ export type ProfileUpdate = { name?: string, enabled?: boolean, version_mode?: V
 /**
  * Required when `version_mode` is `pinned`.
  */
-pinned_version?: string, allow_experimental?: boolean, allow_force?: boolean, abis?: Array<Abi>, source_ids?: Array<number>, };
+pinned_version?: string, allow_experimental?: boolean, allow_force?: boolean, abis?: Array<Abi>, source_ids?: Array<number>, 
+/**
+ * Turning it on turns it off for the app's other profiles.
+ */
+publish?: boolean, };

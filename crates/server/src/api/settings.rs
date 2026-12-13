@@ -9,6 +9,7 @@ use crate::{
     AppState,
     automation::{self, CheckReport},
     error::{ApiError, ApiResult},
+    repo::{self, RepoSettings},
     settings::{self, Automation},
     stores::{DEFAULT_PLAY_DEVICE, PLAY_DEVICES},
 };
@@ -35,6 +36,7 @@ pub struct SettingsView {
     pub play: Option<PlayAccountView>,
     pub play_devices: Vec<PlayDevice>,
     pub last_check: Option<CheckReport>,
+    pub repo: RepoSettings,
 }
 
 async fn view(state: &AppState) -> ApiResult<SettingsView> {
@@ -52,6 +54,7 @@ async fn view(state: &AppState) -> ApiResult<SettingsView> {
             })
             .collect(),
         last_check: automation::last_report(&state.db).await?,
+        repo: repo::settings(&state.db).await?,
     })
 }
 

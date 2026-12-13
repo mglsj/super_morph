@@ -20,7 +20,7 @@ use supermorph::{
     AppState, Config, app,
     github::{Asset, Downloaded, Release, ReleaseClient},
     metadata::BundleMetadata,
-    morphe::{ApkInfo, NewKeystore, PatchReport, PatchRun, PatchTool},
+    morphe::{ApkInfo, BuiltApk, NewKeystore, PatchReport, PatchRun, PatchTool, Signing},
     state::Services,
     stores::{AppStores, PlayAccount, RemoteVersion, Store},
 };
@@ -188,19 +188,30 @@ pub struct RecordedRun {
     pub keep_abis: Option<Vec<String>>,
     pub force: bool,
     pub bundles: usize,
-    pub keystore: Vec<u8>,
-    pub password: String,
     /// Option files present in the work directory, by option value path.
     pub files: HashMap<String, Vec<u8>>,
 }
 
+/// What the fake tool saw when finishing (signing) a patched APK.
+#[derive(Debug, Clone)]
+pub struct RecordedFinish {
+    pub keystore: Vec<u8>,
+    pub password: String,
+    pub version_code: Option<i64>,
+}
+
 /// Fake Morphe. A bundle's bytes are its metadata JSON; an APK's bytes
 /// are `{"packageName", "versionName"}` JSON. Patching appends
-/// `+patched` to the APK. An APK whose JSON has `"hang": true` patches
-/// until cancelled; `"fail": "reason"` fails with that reason.
+/// `+patched` to the APK; finishing appends `+code<n>` when it sets one. An APK whose JSON has
+/// `"hang": true` patches until cancelled; `"fail": "reason"` fails with
+/// that reason; `"patchedPackage"` is the package name after patching.
+/// Signed jars are `signed:` and the file.
 #[derive(Default)]
 pub struct FileTool {
     pub runs: Mutex<Vec<RecordedRun>>,
+    pub finishes: Mutex<Vec<RecordedFinish>>,
+    /// Entry names of the jars signed, in order.
+    pub jars: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -236,6 +247,52 @@ impl PatchTool for FileTool {
         Ok("9.9.9".into())
     }
 
+    async fn finish(
+        &self,
+        apk: &Path,
+        out: &Path,
+        version_code: Option<i64>,
+        signing: &Signing,
+    ) -> anyhow::Result<BuiltApk> {
+        let bytes = std::fs::read(apk)?;
+        let json_end = bytes.windows(8).position(|w| w == b"+patched").unwrap_or(bytes.len());
+        let info: Value = serde_json::from_slice(&bytes[..json_end])?;
+        let mut signed = bytes.clone();
+        if let Some(code) = version_code {
+            signed.extend_from_slice(format!("+code{code}").as_bytes());
+        }
+        std::fs::write(out, signed)?;
+        let keystore = std::fs::read(&signing.keystore)?;
+        self.finishes.lock().unwrap().push(RecordedFinish {
+            keystore: keystore.clone(),
+            password: signing.password.clone(),
+            version_code,
+        });
+        Ok(BuiltApk {
+            package_name: info["patchedPackage"]
+                .as_str()
+                .or(info["packageName"].as_str())
+                .unwrap_or_default()
+                .into(),
+            version_name: info["versionName"].as_str().map(Into::into),
+            version_code: version_code.or(info["versionCode"].as_i64()).unwrap_or(1),
+            min_sdk: Some(26),
+            target_sdk: Some(34),
+            permissions: vec!["android.permission.INTERNET".into()],
+            nativecode: vec!["arm64-v8a".into()],
+            signers: vec![hex::encode(Sha256::digest(&keystore))],
+        })
+    }
+
+    async fn sign_jar(&self, file: &Path, entry: &str, out: &Path, signing: &Signing) -> anyhow::Result<()> {
+        std::fs::read(&signing.keystore)?;
+        let mut bytes = b"signed:".to_vec();
+        bytes.extend(std::fs::read(file)?);
+        std::fs::write(out, bytes)?;
+        self.jars.lock().unwrap().push(entry.into());
+        Ok(())
+    }
+
     async fn patch(
         &self,
         run: &PatchRun,
@@ -265,8 +322,6 @@ impl PatchTool for FileTool {
             keep_abis: run.keep_abis.clone(),
             force: run.force,
             bundles: run.bundles.len(),
-            keystore: std::fs::read(&run.signing.keystore)?,
-            password: run.signing.password.clone(),
             files,
         });
         log.send("INFO: patching".into()).ok();
@@ -307,7 +362,7 @@ pub const DEFAULT_SIGNER: &str = "5dca4cca7f1b8600bce3e36c1f95d9b70eb100ac412f06
 
 /// Fake APK bytes signed with the given certificates.
 pub fn signed_apk(package: &str, version: &str, signers: &[&str]) -> Vec<u8> {
-    json!({"packageName": package, "versionName": version, "signers": signers})
+    json!({"packageName": package, "versionName": version, "versionCode": version_code(version), "signers": signers})
         .to_string()
         .into_bytes()
 }
@@ -410,9 +465,20 @@ impl AppStores for FakeStores {
 
 /// Fake APK bytes for [`FileTool`].
 pub fn apk(package: &str, version: &str) -> Vec<u8> {
-    json!({"packageName": package, "versionName": version})
+    json!({"packageName": package, "versionName": version, "versionCode": version_code(version)})
         .to_string()
         .into_bytes()
+}
+
+/// The version code fake APKs of `version` have: `20.1.0` is 20001000.
+pub fn version_code(version: &str) -> i64 {
+    version
+        .split('.')
+        .take(3)
+        .map(|p| p.parse::<i64>().unwrap_or(0))
+        .chain(std::iter::repeat(0))
+        .take(3)
+        .fold(0, |acc, n| acc * 1000 + n)
 }
 
 pub const OFFICIAL_REPO: &str = "MorpheApp/morphe-patches";
@@ -421,7 +487,7 @@ pub const OFFICIAL_SIGNER: &str = "g8Ys9leTu2yeixojeR35HrNkK6eOSLpA6nNIizRutqI="
 /// Fake bundle bytes: metadata JSON with one YouTube patch and one universal patch.
 pub fn bundle_bytes(version: &str, signer: Option<&str>) -> Vec<u8> {
     json!({
-        "schema": 1,
+        "schema": 2,
         "signer": signer,
         "signatureError": null,
         "manifest": {"name": "Test Patches", "version": version, "description": null, "source": null,
@@ -449,7 +515,7 @@ pub const YOUTUBE: &str = "com.google.android.youtube";
 /// Fake bundle bytes with the given patches (JSON array of PatchInfo).
 pub fn bundle_with(version: &str, signer: Option<&str>, patches: Value) -> Vec<u8> {
     json!({
-        "schema": 1, "signer": signer, "signatureError": null,
+        "schema": 2, "signer": signer, "signatureError": null,
         "manifest": {"name": "Test Patches", "version": version, "description": null, "source": null,
             "author": null, "website": null, "license": null, "patcherVersion": "1.0.0",
             "requiresNewerPatcher": false},
@@ -495,6 +561,16 @@ impl TestApp {
     pub async fn get_raw(&self, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
         self.raw(Request::builder().uri(path).body(Body::empty()).unwrap())
             .await
+    }
+
+    /// Raw GET as if sent to `host`.
+    pub async fn get_raw_host(&self, path: &str, host: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let req = Request::builder()
+            .uri(path)
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        self.raw(req).await
     }
 
     /// Raw GET with a session.

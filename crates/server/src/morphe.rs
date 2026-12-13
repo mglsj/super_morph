@@ -45,6 +45,24 @@ pub struct ApkInfo {
     pub signers: Vec<String>,
 }
 
+/// A finished (signed) patched APK, as the F-Droid repo describes it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltApk {
+    pub package_name: String,
+    pub version_name: Option<String>,
+    pub version_code: i64,
+    pub min_sdk: Option<i64>,
+    pub target_sdk: Option<i64>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// ABIs with native libraries; empty when it has none.
+    #[serde(default)]
+    pub nativecode: Vec<String>,
+    /// SHA-256 (hex) of the signing certificates.
+    pub signers: Vec<String>,
+}
+
 /// A newly created signing keystore.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,7 +85,6 @@ pub struct PatchRun {
     pub bundles: Vec<PathBuf>,
     /// Patch enable flags and option values, in morphe-desktop's options file format.
     pub options_file: PathBuf,
-    pub signing: Signing,
     /// Architectures to keep; `None` keeps them all.
     pub keep_abis: Option<Vec<String>>,
     /// Patch even when the APK's version isn't one the patches list.
@@ -124,8 +141,21 @@ pub trait PatchTool: Send + Sync {
     async fn new_keystore(&self, path: &Path, alias: &str, password: &str) -> anyhow::Result<NewKeystore>;
     /// The morphe-desktop version builds use.
     async fn version(&self) -> anyhow::Result<String>;
-    /// Patches `run.apk`, sending each output line to `log`. Returns the
-    /// report even when patching failed; errors mean it didn't run.
+    /// Sets the version code of the unsigned patched APK `apk` (unless
+    /// `None`), signs it into `out` and describes the result.
+    async fn finish(
+        &self,
+        apk: &Path,
+        out: &Path,
+        version_code: Option<i64>,
+        signing: &Signing,
+    ) -> anyhow::Result<BuiltApk>;
+    /// Writes `out`, a jar holding `file` as `entry`, signed with the key
+    /// (how F-Droid repo indexes are signed).
+    async fn sign_jar(&self, file: &Path, entry: &str, out: &Path, signing: &Signing) -> anyhow::Result<()>;
+    /// Patches `run.apk` into an unsigned APK, sending each output line to
+    /// `log`. Returns the report even when patching failed; errors mean it
+    /// didn't run.
     async fn patch(
         &self,
         run: &PatchRun,
@@ -309,6 +339,47 @@ impl PatchTool for JavaPatchTool {
         Ok(self.desktop.active().await?.1)
     }
 
+    async fn finish(
+        &self,
+        apk: &Path,
+        out: &Path,
+        version_code: Option<i64>,
+        signing: &Signing,
+    ) -> anyhow::Result<BuiltApk> {
+        let code = version_code.map_or_else(|| "keep".to_string(), |c| c.to_string());
+        self.helper(
+            &[
+                "finish".as_ref(),
+                apk.as_os_str(),
+                out.as_os_str(),
+                code.as_ref(),
+                signing.keystore.as_os_str(),
+                signing.alias.as_ref(),
+            ],
+            &[("SUPERMORPH_KEYSTORE_PASSWORD", &signing.password)],
+        )
+        .await
+        .context("signing the patched APK failed")
+    }
+
+    async fn sign_jar(&self, file: &Path, entry: &str, out: &Path, signing: &Signing) -> anyhow::Result<()> {
+        let _: Schema = self
+            .helper(
+                &[
+                    "sign-jar".as_ref(),
+                    file.as_os_str(),
+                    entry.as_ref(),
+                    out.as_os_str(),
+                    signing.keystore.as_os_str(),
+                    signing.alias.as_ref(),
+                ],
+                &[("SUPERMORPH_KEYSTORE_PASSWORD", &signing.password)],
+            )
+            .await
+            .with_context(|| format!("signing {entry} failed"))?;
+        Ok(())
+    }
+
     async fn patch(
         &self,
         run: &PatchRun,
@@ -325,18 +396,10 @@ impl PatchTool for JavaPatchTool {
         for b in &run.bundles {
             cmd.arg("-p").arg(b);
         }
+        // Signed by finish, after the version code is set.
         cmd.arg("--options-file")
             .arg(&run.options_file)
-            .arg("--keystore")
-            .arg(&run.signing.keystore)
-            .arg("--keystore-entry-alias")
-            .arg(&run.signing.alias)
-            .arg("--keystore-password")
-            .arg(&run.signing.password)
-            .arg("--keystore-entry-password")
-            .arg(&run.signing.password)
-            .arg("--signer")
-            .arg(&run.signing.alias)
+            .arg("--unsigned")
             .arg("-t")
             .arg(run.work_dir.join("tmp"))
             .arg("-r")

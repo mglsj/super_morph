@@ -5,23 +5,41 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
 	import { api } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
 	import { plural, timeAgo } from '#lib/format.js';
 	import type { SettingsView } from '#lib/api/gen/SettingsView.js';
 	import type { Automation } from '#lib/api/gen/Automation.js';
+	import type { RepoSettings } from '#lib/api/gen/RepoSettings.js';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Store from '@lucide/svelte/icons/store';
+	import Package from '@lucide/svelte/icons/package';
 
 	let { data } = $props();
 
 	let settings = $state<SettingsView>() as SettingsView;
 	let automation = $state<Automation>() as Automation;
+	let repo = $state<RepoSettings>() as RepoSettings;
 	$effect.pre(() => {
 		settings = data.settings;
 		automation = { ...data.settings.automation };
+		repo = { ...data.settings.repo };
 	});
+	let savingRepo = $state(false);
+	const repoDirty = $derived(JSON.stringify(repo) !== JSON.stringify(settings.repo));
+
+	async function saveRepo(e: SubmitEvent) {
+		e.preventDefault();
+		savingRepo = true;
+		const r = await withToast(() => api().setRepoSettings(repo), 'Saved');
+		if (r) {
+			settings.repo = r;
+			repo = { ...r };
+		}
+		savingRepo = false;
+	}
 
 	let email = $state('');
 	let token = $state('');
@@ -81,7 +99,7 @@
 <div class="mx-auto grid max-w-3xl gap-6">
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
-		<p class="text-muted-foreground text-sm">Update checks and the Google Play account.</p>
+		<p class="text-muted-foreground text-sm">Update checks, the Google Play account and the F-Droid repo.</p>
 	</div>
 
 	<Card.Root>
@@ -216,6 +234,32 @@
 					</div>
 				</form>
 			{/if}
+		</Card.Content>
+	</Card.Root>
+
+	<Card.Root>
+		<Card.Header>
+			<Card.Title class="flex items-center gap-2"><Package class="size-4" /> F-Droid repo</Card.Title>
+			<Card.Description>
+				Phones follow the published profile of each app through F-Droid, Droid-ify, Neo Store or Obtainium, and
+				get every rebuild as an update. Its address and fingerprint are on the
+				<a class="underline" href="/downloads">Downloads</a> page.
+			</Card.Description>
+		</Card.Header>
+		<Card.Content>
+			<form class="grid gap-4" onsubmit={saveRepo}>
+				<div class="grid gap-2">
+					<Label for="repo-name">Name</Label>
+					<Input id="repo-name" required maxlength={60} bind:value={repo.name} />
+				</div>
+				<div class="grid gap-2">
+					<Label for="repo-description">Description</Label>
+					<Textarea id="repo-description" maxlength={500} rows={2} bind:value={repo.description} />
+				</div>
+				<div>
+					<Button type="submit" disabled={!repoDirty || savingRepo}>Save</Button>
+				</div>
+			</form>
 		</Card.Content>
 	</Card.Root>
 </div>

@@ -2,4 +2,8 @@
 import type { Abi } from "./Abi";
 import type { VersionMode } from "./VersionMode";
 
-export type ProfileView = { id: number, app_id: number, name: string, enabled: boolean, version_mode: VersionMode, pinned_version: string | null, allow_experimental: boolean, allow_force: boolean, abis: Array<Abi>, source_ids: Array<number>, };
+export type ProfileView = { id: number, app_id: number, name: string, enabled: boolean, version_mode: VersionMode, pinned_version: string | null, allow_experimental: boolean, allow_force: boolean, abis: Array<Abi>, source_ids: Array<number>, 
+/**
+ * Whether its builds go into the F-Droid repo; one profile per app.
+ */
+publish: boolean, };

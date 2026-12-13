@@ -8,7 +8,11 @@ export type BuildView = { id: number, profile_id: number, profile_name: string, 
 /**
  * The version an automatic build was queued for.
  */
-target_version: string | null, plan: BuildPlan | null, tool_version: string | null, report: PatchReport | null, error: string | null, 
+target_version: string | null, 
+/**
+ * The patched APK's version code: the original's, raised for rebuilds.
+ */
+version_code: number | null, plan: BuildPlan | null, tool_version: string | null, report: PatchReport | null, error: string | null, 
 /**
  * File name of the patched APK, when the build succeeded.
  */

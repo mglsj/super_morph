@@ -74,7 +74,8 @@ function selection(patches: PatchState[]): ProfileSelection {
 			allow_experimental: false,
 			allow_force: false,
 			abis: ['arm64-v8a'],
-			source_ids: [1, 2]
+			source_ids: [1, 2],
+			publish: true
 		},
 		target_version: null,
 		recommended_version: null,

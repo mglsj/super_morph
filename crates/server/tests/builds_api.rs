@@ -171,9 +171,12 @@ async fn builds_the_target_version_and_serves_it() {
     assert_eq!(again["status"], "succeeded");
     assert_eq!(again["trigger"], "rebuild");
     {
-        let runs = t.tool.runs.lock().unwrap();
-        assert_eq!(runs[0].keystore, runs[1].keystore);
-        assert_eq!(runs[0].password.len(), 48, "random password");
+        let finishes = t.tool.finishes.lock().unwrap();
+        assert_eq!(finishes[0].keystore, finishes[1].keystore);
+        assert_eq!(finishes[0].password.len(), 48, "random password");
+        // A rebuild of the same version gets a higher version code.
+        assert_eq!(finishes[0].version_code, None);
+        assert!(finishes[1].version_code.is_some());
     }
 
     let list = t
