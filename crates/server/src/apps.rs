@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use ts_rs::TS;
 
@@ -13,20 +13,43 @@ use crate::{
     option_files,
     profiles::{self, ProfileView},
     sources::pinned_bundles,
+    stores::Store,
 };
 
 type Result<T> = ApiResult<T>;
 
 /// Where an app's original APKs come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, TS)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(rename_all = "lowercase")]
 #[ts(export)]
 pub enum ApkSource {
-    /// Uploaded by the admin.
+    /// Only uploaded by the admin.
     Upload,
-    /// Downloaded from Google Play (step 5).
+    /// Google Play (latest version only).
     Play,
+    /// APKPure (older versions too).
+    Apkpure,
+    /// Google Play when it has the version, else APKPure.
+    Auto,
+}
+
+impl ApkSource {
+    /// The stores to look in, in order. Uploads are always used first.
+    pub fn stores(self) -> &'static [Store] {
+        match self {
+            ApkSource::Upload => &[],
+            ApkSource::Play => &[Store::Play],
+            ApkSource::Apkpure => &[Store::Apkpure],
+            ApkSource::Auto => &[Store::Play, Store::Apkpure],
+        }
+    }
+
+    /// Whether Google Play is the only store, so a missing Play account is
+    /// an error. With Auto, APKPure covers for it.
+    pub fn requires_play(self) -> bool {
+        self == ApkSource::Play
+    }
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, TS)]
@@ -37,6 +60,11 @@ pub struct App {
     pub name: String,
     pub icon_color: Option<String>,
     pub apk_source: ApkSource,
+    /// SHA-256 of the certificate every APK of the app must be signed with.
+    pub signer_sha256: Option<String>,
+    /// When the stores were last asked for versions, and why that failed.
+    pub checked_at: Option<i64>,
+    pub check_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -70,7 +98,10 @@ pub struct AvailableSource {
 
 macro_rules! select_apps {
     ($rest:literal) => {
-        concat!("SELECT id, package_name, name, icon_color, apk_source FROM app ", $rest)
+        concat!(
+            "SELECT id, package_name, name, icon_color, apk_source, signer_sha256, checked_at, check_error FROM app ",
+            $rest
+        )
     };
 }
 
@@ -205,10 +236,48 @@ pub async fn create(state: &AppState, package_name: &str, name: Option<&str>) ->
     get(&state.db, app_id).await
 }
 
-pub async fn rename(db: &SqlitePool, id: i64, name: &str) -> Result<AppView> {
+#[derive(Debug, Deserialize, TS)]
+#[ts(export)]
+pub struct AppUpdate {
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[ts(optional)]
+    pub apk_source: Option<ApkSource>,
+}
+
+pub async fn update(db: &SqlitePool, id: i64, u: AppUpdate) -> Result<AppView> {
+    let app = load(db, id).await?;
+    let name = match &u.name {
+        Some(n) => clean_name(n, "name")?,
+        None => app.name,
+    };
+    let source = u.apk_source.unwrap_or(app.apk_source);
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE app SET name = ?, apk_source = ? WHERE id = ?")
+        .bind(name)
+        .bind(source)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if source != app.apk_source {
+        // Versions of stores the app no longer uses would mislead targeting.
+        sqlx::query("DELETE FROM store_version WHERE app_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE app SET checked_at = NULL, check_error = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    get(db, id).await
+}
+
+/// Forgets the pinned signer; the next APK added pins its own.
+pub async fn clear_signer(db: &SqlitePool, id: i64) -> Result<AppView> {
     load(db, id).await?;
-    sqlx::query("UPDATE app SET name = ? WHERE id = ?")
-        .bind(clean_name(name, "name")?)
+    sqlx::query("UPDATE app SET signer_sha256 = NULL WHERE id = ?")
         .bind(id)
         .execute(db)
         .await?;

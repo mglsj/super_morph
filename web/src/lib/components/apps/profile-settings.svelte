@@ -77,7 +77,9 @@
 						<span class="font-medium">Recommended</span>
 						<span class="text-muted-foreground text-sm">
 							{selection.recommended_version
-								? `Currently ${selection.recommended_version}. Follows the patch bundle when it moves on.`
+								? selection.target_version && selection.target_version !== selection.recommended_version
+									? `The bundle recommends ${selection.recommended_version}, which no store offers yet, so ${selection.target_version} (the best version that can be had) is built.`
+									: `Currently ${selection.recommended_version}. Follows the patch bundle when it moves on.`
 								: 'The patches work with any version, so the newest available one is used.'}
 						</span>
 					</Label>

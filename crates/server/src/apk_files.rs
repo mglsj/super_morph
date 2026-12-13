@@ -1,6 +1,7 @@
-//! Original APKs (or split-APK bundles) uploaded for an app.
+//! Original APKs (or split-APK bundles) of an app: uploaded, or
+//! downloaded from a store. All must carry the app's pinned signer.
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use anyhow::Context;
 use serde::Serialize;
@@ -15,6 +16,8 @@ use crate::{
     error::{ApiError, ApiResult},
     metadata::compare_versions,
     storage::safe_name,
+    stores::Store,
+    versions,
 };
 
 type Result<T> = ApiResult<T>;
@@ -24,6 +27,26 @@ pub const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// File extensions morphe-desktop patches.
 pub const EXTENSIONS: [&str; 4] = ["apk", "apkm", "xapk", "apks"];
+
+/// Where an APK came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type, TS)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+#[ts(export)]
+pub enum ApkOrigin {
+    Upload,
+    Play,
+    Apkpure,
+}
+
+impl From<Store> for ApkOrigin {
+    fn from(s: Store) -> Self {
+        match s {
+            Store::Play => ApkOrigin::Play,
+            Store::Apkpure => ApkOrigin::Apkpure,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, FromRow, TS)]
 #[ts(export)]
@@ -40,6 +63,10 @@ pub struct ApkFileView {
     pub original_name: String,
     pub size: i64,
     pub uploaded_at: i64,
+    pub origin: ApkOrigin,
+    /// Signing certificate SHA-256s, oldest first.
+    #[sqlx(json)]
+    pub signers: Vec<String>,
     #[serde(skip)]
     #[ts(skip)]
     pub file_key: String,
@@ -52,7 +79,7 @@ macro_rules! select_apk_files {
     ($rest:literal) => {
         concat!(
             "SELECT id, app_id, version, version_code, min_sdk, architectures, is_bundle, original_name, size, ",
-            "uploaded_at, file_key, sha256 FROM apk_file ",
+            "uploaded_at, origin, signers, file_key, sha256 FROM apk_file ",
             $rest
         )
     };
@@ -91,9 +118,17 @@ pub fn upload_extension(name: &str) -> Result<&'static str> {
     extension(name).ok_or_else(|| ApiError::BadRequest(format!("upload one of: .{}", EXTENSIONS.join(", ."))))
 }
 
-/// Adds an uploaded file (at `tmp`, named with the upload's extension) to
-/// the app, after checking it is the app's package.
-pub async fn add(state: &AppState, app_id: i64, tmp: &Path, original_name: &str) -> Result<ApkFileView> {
+/// Adds a file (at `tmp`, named with its extension) to the app, after
+/// checking it is the app's package and carries the app's signer. The
+/// first APK of an app pins its signer.
+pub async fn add(
+    state: &AppState,
+    app_id: i64,
+    tmp: &Path,
+    original_name: &str,
+    origin: ApkOrigin,
+    expected_version: Option<&str>,
+) -> Result<ApkFileView> {
     let app = apps::load(&state.db, app_id).await?;
     let ext = upload_extension(&tmp.to_string_lossy())?;
     let info = state
@@ -112,6 +147,13 @@ pub async fn add(state: &AppState, app_id: i64, tmp: &Path, original_name: &str)
         .version_name
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| ApiError::BadRequest("the APK has no version name".into()))?;
+    if let Some(expected) = expected_version.filter(|e| *e != version) {
+        return Err(ApiError::BadRequest(format!(
+            "{original_name} is version {version}, not {expected}"
+        )));
+    }
+    let known = versions::expected_signers(state, &app.package_name).await?;
+    check_signer(&app, &info.signers, &known, original_name)?;
 
     let (sha256, size) = hash_file(tmp).await?;
     let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM apk_file WHERE app_id = ? AND sha256 = ?")
@@ -132,32 +174,92 @@ pub async fn add(state: &AppState, app_id: i64, tmp: &Path, original_name: &str)
         rand::random::<u32>()
     );
     state.storage.put_file(&key, tmp).await?;
-    let res = sqlx::query(
-        "INSERT INTO apk_file (app_id, version, version_code, min_sdk, architectures, is_bundle, original_name,
-             file_key, sha256, size, uploaded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
-    )
-    .bind(app_id)
-    .bind(&version)
-    .bind(info.version_code)
-    .bind(info.min_sdk)
-    .bind(serde_json::to_string(&info.architectures).context("encoding architectures")?)
-    .bind(info.is_bundle)
-    .bind(original_name)
-    .bind(&key)
-    .bind(&sha256)
-    .bind(size as i64)
-    .execute(&state.db)
+    let res = async {
+        // The pin and the APK that set it are saved together.
+        let mut tx = state.db.begin().await?;
+        pin_signer(&mut tx, app.id, &info.signers, original_name).await?;
+        let res = sqlx::query(
+            "INSERT INTO apk_file (app_id, version, version_code, min_sdk, architectures, is_bundle, original_name,
+             file_key, sha256, size, origin, signers, uploaded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())",
+        )
+        .bind(app_id)
+        .bind(&version)
+        .bind(info.version_code)
+        .bind(info.min_sdk)
+        .bind(serde_json::to_string(&info.architectures).context("encoding architectures")?)
+        .bind(info.is_bundle)
+        .bind(original_name)
+        .bind(&key)
+        .bind(&sha256)
+        .bind(size as i64)
+        .bind(origin)
+        .bind(serde_json::to_string(&info.signers).context("encoding signers")?)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok::<_, ApiError>(res)
+    }
     .await;
     let res = match res {
         Ok(r) => r,
         Err(e) => {
             // Don't leave the stored copy behind.
             let _ = state.storage.delete(&key).await;
-            return Err(e.into());
+            return Err(e);
         }
     };
     load(&state.db, res.last_insert_rowid()).await
+}
+
+/// The APK must be signed with the app's pinned certificate (an APK
+/// whose key was rotated lists the old one in its lineage). Checked before
+/// storing; [`pin_signer`] checks again when saving. The first APK, which
+/// sets the pin, must carry a certificate the patches expect for the app
+/// (`known`), when they name any.
+fn check_signer(app: &apps::App, signers: &[String], known: &HashSet<String>, name: &str) -> Result<()> {
+    let Some(current) = signers.last() else {
+        return Err(ApiError::BadRequest(format!("{name} is not signed")));
+    };
+    match &app.signer_sha256 {
+        Some(pin) if !signers.contains(pin) => Err(ApiError::BadRequest(format!(
+            "{name} is signed with a different key ({}…) than earlier APKs of this app ({}…). \
+             If the developer really changed keys, clear the app's signer and try again.",
+            &current[..current.len().min(16)],
+            &pin[..pin.len().min(16)]
+        ))),
+        None if !known.is_empty() && !signers.iter().any(|s| known.contains(s)) => Err(ApiError::BadRequest(format!(
+            "{name} is signed with a key ({}…) that the patches don't expect for this app, so it isn't the \
+                 developer's genuine APK",
+            &current[..current.len().min(16)]
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Without a pin, the APK's current certificate becomes the pin. Run in the
+/// transaction that saves the APK, so a failed save leaves no pin behind.
+async fn pin_signer(tx: &mut sqlx::SqliteConnection, app_id: i64, signers: &[String], name: &str) -> Result<()> {
+    let Some(current) = signers.last() else {
+        return Err(ApiError::BadRequest(format!("{name} is not signed")));
+    };
+    sqlx::query("UPDATE app SET signer_sha256 = ? WHERE id = ? AND signer_sha256 IS NULL")
+        .bind(current)
+        .bind(app_id)
+        .execute(&mut *tx)
+        .await?;
+    // The pin may have been set (or changed) since the first check.
+    let pin: Option<String> = sqlx::query_scalar("SELECT signer_sha256 FROM app WHERE id = ?")
+        .bind(app_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if pin.as_deref().is_some_and(|p| !signers.iter().any(|s| s == p)) {
+        return Err(ApiError::BadRequest(format!(
+            "{name} is signed with a different key than earlier APKs of this app"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<(String, u64)> {

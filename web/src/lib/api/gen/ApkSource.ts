@@ -3,4 +3,4 @@
 /**
  * Where an app's original APKs come from.
  */
-export type ApkSource = "upload" | "play";
+export type ApkSource = "upload" | "play" | "apkpure" | "auto";

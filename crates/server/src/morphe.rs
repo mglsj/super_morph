@@ -39,6 +39,10 @@ pub struct ApkInfo {
     pub architectures: Vec<String>,
     /// An .apkm, .xapk or .apks of split APKs.
     pub is_bundle: bool,
+    /// SHA-256 (hex) of the verified signing certificates, oldest first
+    /// when the key was rotated. Every APK in a bundle has the same ones.
+    #[serde(default)]
+    pub signers: Vec<String>,
 }
 
 /// A newly created signing keystore.

@@ -30,7 +30,8 @@ type Result<T> = ApiResult<T>;
 pub struct ProfileSelection {
     pub app: App,
     pub profile: ProfileView,
-    /// Version builds will target: the pinned one, or the recommended one.
+    /// Version builds will target: the pinned one, or the recommended one
+    /// if it can be had (else the best supported one that can).
     pub target_version: Option<String>,
     pub recommended_version: Option<String>,
     /// Versions the bundles name for this app, newest first.
@@ -188,7 +189,15 @@ pub async fn get(state: &AppState, profile_id: i64) -> Result<ProfileSelection> 
 
     let target_version = match ctx.profile.version_mode {
         VersionMode::Pinned => ctx.profile.pinned_version.clone(),
-        VersionMode::Recommended => recommended_version.clone(),
+        VersionMode::Recommended => {
+            let available = crate::versions::Availability::load(&state.db, &ctx.app).await?;
+            crate::versions::choose(
+                recommended_version.as_deref(),
+                &versions,
+                ctx.profile.allow_experimental,
+                &available,
+            )
+        }
     };
     Ok(ProfileSelection {
         app: ctx.app,

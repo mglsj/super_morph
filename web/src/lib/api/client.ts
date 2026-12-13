@@ -1,9 +1,13 @@
 import type { ApkFileView } from './gen/ApkFileView.js';
+import type { AppUpdate } from './gen/AppUpdate.js';
+import type { AppVersions } from './gen/AppVersions.js';
 import type { AppView } from './gen/AppView.js';
+import type { Automation } from './gen/Automation.js';
 import type { AvailablePackage } from './gen/AvailablePackage.js';
 import type { BuildFilter } from './gen/BuildFilter.js';
 import type { BuildView } from './gen/BuildView.js';
 import type { BundleView } from './gen/BundleView.js';
+import type { CheckReport } from './gen/CheckReport.js';
 import type { Credentials } from './gen/Credentials.js';
 import type { Download } from './gen/Download.js';
 import type { KeystoreStatus } from './gen/KeystoreStatus.js';
@@ -12,10 +16,12 @@ import type { NewApp } from './gen/NewApp.js';
 import type { NewProfile } from './gen/NewProfile.js';
 import type { NewSource } from './gen/NewSource.js';
 import type { OptionFileView } from './gen/OptionFileView.js';
+import type { PlaySignIn } from './gen/PlaySignIn.js';
 import type { ProfileSelection } from './gen/ProfileSelection.js';
 import type { ProfileUpdate } from './gen/ProfileUpdate.js';
 import type { ProfileView } from './gen/ProfileView.js';
 import type { SelectionUpdate } from './gen/SelectionUpdate.js';
+import type { SettingsView } from './gen/SettingsView.js';
 import type { SetupStatus } from './gen/SetupStatus.js';
 import type { SourceUpdate } from './gen/SourceUpdate.js';
 import type { SourceView } from './gen/SourceView.js';
@@ -78,7 +84,10 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	availableApps: () => request<AvailablePackage[]>(fetchFn, 'GET', '/apps/available'),
 	app: (id: number) => request<AppView>(fetchFn, 'GET', `/apps/${id}`),
 	createApp: (a: NewApp) => request<AppView>(fetchFn, 'POST', '/apps', a),
-	renameApp: (id: number, name: string) => request<AppView>(fetchFn, 'PATCH', `/apps/${id}`, { name }),
+	updateApp: (id: number, u: AppUpdate) => request<AppView>(fetchFn, 'PATCH', `/apps/${id}`, u),
+	clearSigner: (id: number) => request<AppView>(fetchFn, 'DELETE', `/apps/${id}/signer`),
+	appVersions: (id: number) => request<AppVersions>(fetchFn, 'GET', `/apps/${id}/versions`),
+	checkApp: (id: number) => request<AppVersions>(fetchFn, 'POST', `/apps/${id}/check`),
 	deleteApp: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/apps/${id}`),
 
 	createProfile: (appId: number, p: NewProfile) =>
@@ -109,6 +118,12 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	cancelBuild: (id: number) => request<BuildView>(fetchFn, 'POST', `/builds/${id}/cancel`),
 	deleteBuild: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/builds/${id}`),
 	keystore: () => request<KeystoreStatus>(fetchFn, 'GET', '/keystore'),
+
+	settings: () => request<SettingsView>(fetchFn, 'GET', '/settings'),
+	setAutomation: (a: Automation) => request<SettingsView>(fetchFn, 'PUT', '/settings/automation', a),
+	setPlay: (p: PlaySignIn) => request<SettingsView>(fetchFn, 'PUT', '/settings/play', p),
+	removePlay: () => request<SettingsView>(fetchFn, 'DELETE', '/settings/play'),
+	check: () => request<CheckReport>(fetchFn, 'POST', '/check'),
 
 	downloads: () => request<Download[]>(fetchFn, 'GET', '/public/downloads')
 });

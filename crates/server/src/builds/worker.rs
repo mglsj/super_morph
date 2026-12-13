@@ -21,9 +21,11 @@ use crate::{
     morphe::{PatchReport, PatchRun},
     profiles::Abi,
     selection::{self, ProfileSelection},
-    signing,
+    settings, signing,
     sources::pinned_bundles,
     storage::safe_name,
+    stores::{NO_PLAY_ACCOUNT, RemoteVersion, Store},
+    versions,
 };
 
 /// Marks builds a stopped server left running, then runs queued builds
@@ -186,39 +188,130 @@ async fn finish(
     Ok(())
 }
 
-/// The APK the build asked for, or the newest upload of the target version.
-/// Recorded on the build at once, so a rebuild uses the same one.
+/// The APK the build asked for, else the newest stored APK of the target
+/// version (the build's own for automatic builds, else the profile's),
+/// else one downloaded from the app's stores. Recorded on the build at
+/// once, with its fingerprint, so a rebuild uses the same APK.
 async fn choose_apk(job: &Job, sel: &ProfileSelection) -> anyhow::Result<ApkFileView> {
     let db = &job.state.db;
-    let requested: Option<i64> = sqlx::query_scalar("SELECT apk_file_id FROM build WHERE id = ?")
-        .bind(job.id)
-        .fetch_one(db)
-        .await?;
+    let (requested, queued_for): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT apk_file_id, target_version FROM build WHERE id = ?")
+            .bind(job.id)
+            .fetch_one(db)
+            .await?;
+    let target = queued_for.or_else(|| sel.target_version.clone());
     let apk = match requested {
         Some(apk_id) => apk_files::load(db, apk_id).await?,
-        None => match apk_files::pick(db, sel.app.id, sel.target_version.as_deref()).await? {
+        None => match apk_files::pick(db, sel.app.id, target.as_deref()).await? {
             Some(apk) => apk,
-            None => match &sel.target_version {
-                Some(v) => bail!("no APK of version {v} has been uploaded"),
-                None => bail!("no APK has been uploaded"),
-            },
+            None => download(job, sel, target.as_deref()).await?,
         },
     };
-    sqlx::query("UPDATE build SET apk_file_id = ?, app_version = ? WHERE id = ?")
+    sqlx::query("UPDATE build SET apk_file_id = ?, app_version = ?, fingerprint = ? WHERE id = ?")
         .bind(apk.id)
         .bind(&apk.version)
+        .bind(super::fingerprint(&apk.version, sel))
         .bind(job.id)
         .execute(db)
         .await?;
-    if let Some(target) = &sel.target_version
+    if let Some(target) = &target
         && *target != apk.version
     {
         job.log(format!(
-            "Note: the profile targets {target}, building the uploaded {}",
+            "Note: the profile targets {target}, building the chosen {}",
             apk.version
         ));
     }
     Ok(apk)
+}
+
+/// Downloads `version` (or, with no target, the newest offered one) from
+/// the app's stores, in order, and adds it to the app's APKs.
+async fn download(job: &Job, sel: &ProfileSelection, version: Option<&str>) -> anyhow::Result<ApkFileView> {
+    let state = &job.state;
+    let app = &sel.app;
+    let stores = app.apk_source.stores();
+    let available = versions::Availability::load(&state.db, app).await?;
+    let Some(version) = version.or_else(|| available.newest_offered()) else {
+        bail!("no APK has been uploaded");
+    };
+    if stores.is_empty() {
+        bail!("no APK of version {version} has been uploaded");
+    }
+    let play = settings::play_account(&state.db).await?;
+    let dir = job.work.join("download");
+    tokio::fs::create_dir_all(&dir).await?;
+    let offered = available.offered.get(version);
+    let mut failures = Vec::new();
+    for &store in stores {
+        let code = offered
+            .and_then(|o| o.iter().find(|(s, _)| *s == store))
+            .and_then(|(_, code)| *code);
+        // Play has only its latest version, and needs its version code.
+        if store == Store::Play && (code.is_none() || play.is_none()) {
+            if play.is_none() && app.apk_source.requires_play() {
+                failures.push(format!("Google Play: {NO_PLAY_ACCOUNT}"));
+            } else if play.is_some() {
+                failures.push(format!("Google Play: doesn't offer {version}"));
+            }
+            continue;
+        }
+        job.log(format!(
+            "Downloading {} {version} from {}",
+            app.package_name,
+            store.label()
+        ));
+        let wanted = RemoteVersion {
+            version: version.to_string(),
+            version_code: code,
+        };
+        let fetched = tokio::select! {
+            r = state.services.stores.download(store, &app.package_name, &wanted, play.as_ref(), &dir) => r,
+            _ = job.cancel.cancelled() => bail!("cancelled"),
+        };
+        let path = match fetched {
+            Ok(p) => p,
+            Err(e) => {
+                job.log(format!("{}: {e:#}", store.label()));
+                failures.push(format!("{}: {e:#}", store.label()));
+                continue;
+            }
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let pinned = app.signer_sha256.is_some();
+        let apk = match apk_files::add(state, app.id, &path, &name, store.into(), Some(version)).await {
+            Ok(a) => a,
+            // A bad file from one store; the next may have a good one.
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&path).await;
+                job.log(format!("{} gave a file that was refused: {e}", store.label()));
+                failures.push(format!("{}: refused its file: {e}", store.label()));
+                continue;
+            }
+        };
+        job.log(format!(
+            "Downloaded {name} ({:.1} MB), {}",
+            apk.size as f64 / 1e6,
+            if pinned {
+                "signed with the app's pinned key"
+            } else {
+                "its signing key is now pinned"
+            }
+        ));
+        return Ok(apk);
+    }
+    bail!(
+        "could not get {} {version}: {}. Upload it instead.",
+        app.package_name,
+        if failures.is_empty() {
+            "no store offers it".to_string()
+        } else {
+            failures.join("; ")
+        }
+    )
 }
 
 async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {

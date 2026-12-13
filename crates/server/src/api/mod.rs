@@ -4,6 +4,7 @@ pub mod apps;
 pub mod auth;
 pub mod builds;
 pub mod profiles;
+pub mod settings;
 pub mod sources;
 
 use axum::{
@@ -12,7 +13,7 @@ use axum::{
     http::{Method, request::Parts},
     middleware::{self, Next},
     response::Response,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use axum_extra::extract::CookieJar;
 
@@ -45,8 +46,15 @@ pub fn router() -> Router<AppState> {
         .route("/sources/{id}/bundle", get(sources::bundle))
         .route("/apps", get(apps::list).post(apps::create))
         .route("/apps/available", get(apps::available))
-        .route("/apps/{id}", get(apps::get).patch(apps::rename).delete(apps::delete))
+        .route("/apps/{id}", get(apps::get).patch(apps::update).delete(apps::delete))
         .route("/apps/{id}/profiles", post(apps::create_profile))
+        .route("/apps/{id}/signer", delete(apps::clear_signer))
+        .route("/apps/{id}/versions", get(apps::app_versions))
+        .route("/apps/{id}/check", post(apps::check_app))
+        .route("/settings", get(settings::get))
+        .route("/settings/automation", put(settings::set_automation))
+        .route("/settings/play", put(settings::set_play).delete(settings::delete_play))
+        .route("/check", post(settings::check))
         .route(
             "/profiles/{id}",
             get(profiles::get).patch(profiles::update).delete(profiles::delete),

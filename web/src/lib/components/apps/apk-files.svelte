@@ -7,6 +7,7 @@
 	import { APK_EXTENSIONS } from '#lib/builds.js';
 	import { formatBytes, timeAgo } from '#lib/format.js';
 	import { withToast } from '#lib/toast.js';
+	import { ORIGIN_LABELS } from '#lib/stores.js';
 	import { toast } from 'svelte-sonner';
 	import type { ApkFileView } from '#lib/api/gen/ApkFileView.js';
 	import Upload from '@lucide/svelte/icons/upload';
@@ -16,12 +17,17 @@
 	let {
 		appId,
 		files = $bindable([]),
-		targets
+		targets,
+		offered = [],
+		onadded
 	}: {
 		appId: number;
 		files?: ApkFileView[];
 		/** Versions the app's profiles build, to flag which uploads they use. */
 		targets: string[];
+		/** Versions the app's stores offer: downloaded when a build needs them. */
+		offered?: string[];
+		onadded?: () => void;
 	} = $props();
 
 	let input = $state<HTMLInputElement>();
@@ -31,7 +37,9 @@
 	let removeOpen = $state(false);
 	let busy = $state(false);
 
-	const missing = $derived(targets.filter((v) => !files.some((f) => f.version === v)));
+	const missing = $derived(
+		targets.filter((v) => !files.some((f) => f.version === v) && !offered.includes(v))
+	);
 
 	async function upload(file: File) {
 		uploading = file.name;
@@ -40,6 +48,7 @@
 			const added = await uploadApk(appId, file, (p) => (progress = p));
 			toast.success(`${added.original_name}: version ${added.version}`);
 			files = await api().apks(appId);
+			onadded?.();
 		} catch (e) {
 			toast.error(errorMessage(e));
 		} finally {
@@ -63,8 +72,8 @@
 	<Card.Header>
 		<Card.Title>Original APKs</Card.Title>
 		<Card.Description>
-			Upload the app to patch: an .apk, or a split bundle (.apkm, .xapk, .apks). Builds use the newest upload of
-			the profile's target version.
+			The app to patch: an .apk, or a split bundle (.apkm, .xapk, .apks), uploaded or downloaded from a store.
+			Builds use the newest one of the profile's target version. Every APK must carry the app's signing key.
 		</Card.Description>
 		<Card.Action>
 			<input
@@ -98,11 +107,12 @@
 		{/if}
 		{#if missing.length}
 			<p class="text-sm text-amber-600 dark:text-amber-400">
-				No upload yet of version {missing.join(', ')}, which {missing.length === 1 ? 'a profile targets' : 'profiles target'}.
+				No APK yet of version {missing.join(', ')}, which {missing.length === 1 ? 'a profile targets' : 'profiles target'}, and
+				no store offers it: upload it.
 			</p>
 		{/if}
 		{#if files.length === 0}
-			<p class="text-muted-foreground text-sm">Nothing uploaded yet.</p>
+			<p class="text-muted-foreground text-sm">No APKs yet.</p>
 		{:else}
 			<div class="divide-y rounded-lg border">
 				{#each files as f (f.id)}
@@ -113,6 +123,7 @@
 								{f.version}
 								{#if targets.includes(f.version)}<Badge variant="secondary">target</Badge>{/if}
 								{#if f.is_bundle}<Badge variant="outline">split</Badge>{/if}
+								{#if f.origin !== 'upload'}<Badge variant="outline">{ORIGIN_LABELS[f.origin]}</Badge>{/if}
 							</div>
 							<div class="text-muted-foreground truncate text-xs">
 								{f.original_name} · {formatBytes(f.size)} · {f.architectures.join(', ')} · {timeAgo(f.uploaded_at)}

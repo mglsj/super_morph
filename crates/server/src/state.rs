@@ -15,6 +15,7 @@ use crate::{
     metadata::BundleMetadata,
     morphe::{DesktopJar, JavaPatchTool, PatchTool},
     storage::Storage,
+    stores::{AppStores, HttpStores},
 };
 
 /// External systems, swappable in tests.
@@ -22,6 +23,7 @@ use crate::{
 pub struct Services {
     pub github: Arc<dyn ReleaseClient>,
     pub patch_tool: Arc<dyn PatchTool>,
+    pub stores: Arc<dyn AppStores>,
 }
 
 #[derive(Clone)]
@@ -35,6 +37,7 @@ pub struct AppState {
     /// Parsed bundle metadata by the bundle file's SHA-256.
     pub bundle_cache: Arc<Mutex<HashMap<String, Arc<BundleMetadata>>>>,
     pub builds: Arc<crate::builds::Builds>,
+    pub checks: Arc<crate::automation::Checks>,
 }
 
 impl AppState {
@@ -55,12 +58,26 @@ impl AppState {
             memory: config.java_memory.clone(),
             timeout: config.build_timeout,
         });
-        Self::build(config, db, Services { github, patch_tool })
+        let stores = Arc::new(HttpStores::new()?);
+        Self::build(
+            config,
+            db,
+            Services {
+                github,
+                patch_tool,
+                stores,
+            },
+        )
     }
 
     /// Starts the build worker. Call once.
     pub fn start_worker(&self) {
         tokio::spawn(crate::builds::worker::run(self.clone()));
+    }
+
+    /// Starts the scheduled update checks. Call once.
+    pub fn start_automation(&self) {
+        tokio::spawn(crate::automation::run(self.clone()));
     }
 
     /// Setup with the given external services (used by tests).
@@ -80,6 +97,7 @@ impl AppState {
             sources_lock: Default::default(),
             bundle_cache: Default::default(),
             builds: Default::default(),
+            checks: Default::default(),
         })
     }
 }

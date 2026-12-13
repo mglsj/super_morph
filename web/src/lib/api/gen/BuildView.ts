@@ -4,7 +4,11 @@ import type { BuildStatus } from "./BuildStatus";
 import type { BuildTrigger } from "./BuildTrigger";
 import type { PatchReport } from "./PatchReport";
 
-export type BuildView = { id: number, profile_id: number, profile_name: string, app_id: number, app_name: string, package_name: string, trigger: BuildTrigger, status: BuildStatus, apk_file_id: number | null, app_version: string | null, plan: BuildPlan | null, tool_version: string | null, report: PatchReport | null, error: string | null, 
+export type BuildView = { id: number, profile_id: number, profile_name: string, app_id: number, app_name: string, package_name: string, trigger: BuildTrigger, status: BuildStatus, apk_file_id: number | null, app_version: string | null, 
+/**
+ * The version an automatic build was queued for.
+ */
+target_version: string | null, plan: BuildPlan | null, tool_version: string | null, report: PatchReport | null, error: string | null, 
 /**
  * File name of the patched APK, when the build succeeded.
  */

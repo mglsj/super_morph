@@ -4,6 +4,7 @@ import app.morphe.engine.apk.ApkInspectionResult;
 import app.morphe.engine.apk.ApkInspector;
 import app.morphe.engine.apk.BundleFormats;
 import app.morphe.patcher.apk.ApkSigner;
+import app.morphe.patcher.apk.ApkUtils;
 import app.morphe.patcher.patch.AppTarget;
 import app.morphe.patcher.patch.ColorOption;
 import app.morphe.patcher.patch.Compatibility;
@@ -28,6 +29,13 @@ import kotlin.reflect.KTypeProjection;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
@@ -112,7 +120,7 @@ public final class Main {
     }
 
     /** Package, version and architectures of an APK or split-APK bundle. */
-    static Map<String, Object> inspect(File apk) {
+    static Map<String, Object> inspect(File apk) throws Exception {
         if (!BundleFormats.INSTANCE.isApkOrBundle(apk)) {
             throw new IllegalArgumentException("not one of " + BundleFormats.INSTANCE.getSUPPORTED_EXTENSIONS());
         }
@@ -127,7 +135,51 @@ public final class Main {
         root.put("label", r.getApplicationLabel());
         root.put("architectures", r.getArchitectures().stream().sorted().toList());
         root.put("isBundle", r.isBundle());
+        root.put("signers", signers(apk, r.getMinSdkVersion() == null ? 21 : r.getMinSdkVersion()));
         return root;
+    }
+
+    /**
+     * SHA-256 (hex) of the verified signing certificates (with rotation
+     * lineage) of an APK, or of every APK in a bundle, which must agree.
+     */
+    static List<String> signers(File file, int minSdk) throws Exception {
+        if (file.getName().toLowerCase().endsWith(".apk")) return certHashes(file, minSdk, file.getName());
+        List<String> common = null;
+        File tmp = Files.createTempDirectory("sm-inspect").toFile();
+        try (ZipFile zip = new ZipFile(file)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            int n = 0;
+            while (entries.hasMoreElements()) {
+                ZipEntry e = entries.nextElement();
+                if (e.isDirectory() || !e.getName().toLowerCase().endsWith(".apk")) continue;
+                File part = new File(tmp, (n++) + ".apk");
+                try (InputStream in = zip.getInputStream(e)) {
+                    Files.copy(in, part.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                List<String> hashes;
+                try {
+                    hashes = certHashes(part, minSdk, e.getName());
+                } finally {
+                    part.delete();
+                }
+                if (common == null) common = hashes;
+                else if (!common.equals(hashes)) throw new IllegalArgumentException(e.getName() + " is signed by a different key than the other APKs");
+            }
+        } finally {
+            tmp.delete();
+        }
+        if (common == null) throw new IllegalArgumentException("no APKs inside " + file.getName());
+        return common;
+    }
+
+    static List<String> certHashes(File apk, int minSdk, String name) throws Exception {
+        List<X509Certificate> certs = ApkUtils.INSTANCE.verifiedSigningCertificates(apk, minSdk);
+        if (certs.isEmpty()) throw new IllegalArgumentException(name + " has no valid signature");
+        Set<String> out = new LinkedHashSet<>();
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        for (X509Certificate c : certs) out.add(HexFormat.of().formatHex(sha.digest(c.getEncoded())));
+        return new ArrayList<>(out);
     }
 
     static Map<String, Object> dump(File bundle) {

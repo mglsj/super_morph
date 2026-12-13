@@ -54,7 +54,16 @@ const state = (p: PatchInfo, selected: boolean, isNew = false): PatchState => ({
 
 function selection(patches: PatchState[]): ProfileSelection {
 	return {
-		app: { id: 1, package_name: 'a.b', name: 'App', icon_color: null, apk_source: 'upload' },
+		app: {
+			id: 1,
+			package_name: 'a.b',
+			name: 'App',
+			icon_color: null,
+			apk_source: 'upload',
+			signer_sha256: null,
+			checked_at: null,
+			check_error: null
+		},
 		profile: {
 			id: 1,
 			app_id: 1,

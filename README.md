@@ -2,7 +2,17 @@
 
 Self-hosted server that downloads Android apps, patches them with [Morphe](https://github.com/MorpheApp), and serves the results to your devices. See [docs/PLAN.md](docs/PLAN.md) for the full design.
 
-**Status:** build step 4, the first usable release: patch sources, apps with build profiles and a full patch selector, APK upload, builds with live logs, and a public download page at `/downloads`. APKs are uploaded by hand for now; Google Play downloads and automatic rebuilds come in step 5.
+**Status:** build step 5: patch sources, apps with build profiles and a full patch selector, builds with live logs, and a public download page at `/downloads`. APKs are uploaded, or downloaded from Google Play (latest version) or APKPure (older versions). Every few hours the server checks for new patch releases and app versions and rebuilds what changed. Signed F-Droid repo and Obtainium feed come in step 6.
+
+## APK sources
+
+Each app takes its original APKs from uploads only, Google Play, APKPure, or Google Play then APKPure (app page → APK source). A stored APK of the target version is always used first; downloads are kept with the uploads.
+
+- **Google Play** only serves the latest version of an app, which is often newer than the patches support. It needs a Google account: use a spare one, since Google can lock accounts used this way. Sign in on the Settings page with the one-time `oauth_token` cookie from [accounts.google.com/EmbeddedSetup](https://accounts.google.com/EmbeddedSetup) (the page explains how to get it); SuperMorph exchanges it for a lasting token, stored in the database. Split APKs are packed into an `.apks`.
+- **APKPure** has older versions too, through its unofficial app API (as used by EFF's apkeep). It is a third-party mirror, so:
+- **Signing keys are pinned.** The first APK of an app (uploaded or downloaded) records its signing certificate; any later APK signed with another key is refused, so a tampered mirror download can't get in. Key rotation (an APK whose lineage includes the pinned key) is accepted. If a developer really changes keys, forget the key on the app page.
+
+With the profile set to **Recommended**, builds target the patch bundle's recommended version when it can be had (stored or offered by a store), otherwise the supported version with the most patches that can.
 
 ## Development
 

@@ -11,6 +11,9 @@
 	import NewProfileDialog from '#lib/components/apps/new-profile-dialog.svelte';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
 	import ApkFiles from '#lib/components/apps/apk-files.svelte';
+	import AppSource from '#lib/components/apps/app-source.svelte';
+	import type { AppView } from '#lib/api/gen/AppView.js';
+	import type { AppVersions } from '#lib/api/gen/AppVersions.js';
 	import BuildList from '#lib/components/builds/build-list.svelte';
 	import type { ApkFileView } from '#lib/api/gen/ApkFileView.js';
 	import type { BuildView } from '#lib/api/gen/BuildView.js';
@@ -33,11 +36,15 @@
 	let selections = $state<ProfileSelection[]>([]);
 	let apks = $state<ApkFileView[]>([]);
 	let builds = $state<BuildView[]>([]);
+	let app = $state<AppView>() as AppView;
+	let versions = $state<AppVersions>() as AppVersions;
 	let tab = $state('');
 	$effect.pre(() => {
 		selections = data.selections;
 		apks = data.apks;
 		builds = data.builds;
+		app = data.app;
+		versions = data.versions;
 		tab = String(data.profileId ?? '');
 	});
 	const targets = $derived([
@@ -204,7 +211,19 @@
 		{/each}
 	</Tabs.Root>
 
-	<ApkFiles appId={data.app.id} bind:files={apks} {targets} />
+	<AppSource bind:app bind:versions {targets} />
+
+	<ApkFiles
+		appId={data.app.id}
+		bind:files={apks}
+		{targets}
+		offered={versions.versions.filter((v) => v.stores.length > 0).map((v) => v.version)}
+		onadded={async () => {
+			const [a, v] = await Promise.all([api().app(data.app.id), api().appVersions(data.app.id)]);
+			app = a;
+			versions = v;
+		}}
+	/>
 
 	<section class="grid gap-3">
 		<div class="flex items-center justify-between">

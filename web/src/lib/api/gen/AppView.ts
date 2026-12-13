@@ -2,4 +2,12 @@
 import type { ApkSource } from "./ApkSource";
 import type { ProfileView } from "./ProfileView";
 
-export type AppView = { profiles: Array<ProfileView>, id: number, package_name: string, name: string, icon_color: string | null, apk_source: ApkSource, };
+export type AppView = { profiles: Array<ProfileView>, id: number, package_name: string, name: string, icon_color: string | null, apk_source: ApkSource, 
+/**
+ * SHA-256 of the certificate every APK of the app must be signed with.
+ */
+signer_sha256: string | null, 
+/**
+ * When the stores were last asked for versions, and why that failed.
+ */
+checked_at: number | null, check_error: string | null, };

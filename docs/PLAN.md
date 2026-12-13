@@ -61,15 +61,16 @@ TS API types are generated from Rust (`ts-rs` or `specta`).
 
 - Multiple Morphe-format `.mpp` sources, added by GitHub repo URL. Bundles carry an Ed25519 signature (checked with `PatchBundleSignature.verify`). The official source is pre-pinned to the key in `morphe-signing.pub`; custom sources pin their signer on first fetch, and a later change of signer is rejected. Unsigned custom bundles are allowed but flagged.
 - Per-source **pre-release toggle**.
-- Each source is **pinned** to a resolved release; a newer release is detected and recorded → may trigger rebuilds.
+- Each source is **pinned** to a resolved release; a newer release is detected and recorded, and applied by the update check unless the admin turns that off (setting `apply_source_updates`, on by default) → may trigger rebuilds.
 - ReVanced `.rvp` not supported.
 
 ## 5. APK sources
 
-Behind a `Source` trait (`list_versions`, `fetch(package, version) -> apk|apkm|xapk|apks`):
+Per app (`apk_source`): **upload** only, **play**, **apkpure**, or **auto** (Play, then APKPure). Stores sit behind an `AppStores` trait (`versions`, `download`, `play_sign_in`), faked in tests. A stored APK of the target version is always used first; downloads become `apk_file` rows with an `origin`.
 1. **Manual upload** (`.apk`, `.apkm`, `.xapk`, `.apks`).
-2. **Google Play** via the `gpapi` crate (email + AAS token from a disposable account; setup docs). **Spike first** to confirm split-APK support for YouTube; fallback: bundle the `apkeep` binary.
-3. Later: mirrors (APKMirror/APKPure/Uptodown) — easy to add, not in v1.
+2. **Google Play** via the `gpapi` crate. The spike showed Play serves **only the latest version** (often newer than the patches support), so it can't be the only store. Sign-in: the one-time `oauth_token` cookie from accounts.google.com/EmbeddedSetup is exchanged for an AAS token (stored in the DB; encrypted in step 7). A device profile (gpapi codename, default `px_9a`) decides the splits; base + splits are packed into an `.apks`. gpapi's futures aren't `Send`, so each call runs on its own blocking thread.
+3. **APKPure** via its unofficial app API (`api.pureapk.com/m/v3/cms/app_version`, read with apkeep's regular expressions): many older versions, as `.apk` or `.xapk`, no account.
+- **Signer pinning:** the helper's `inspect` reports the verified signing certificates (with rotation lineage) of the APK, or of every APK in a bundle, which must agree. The app's first APK pins its current certificate, and must carry one of the certificates the patches list for the app (`compatiblePackages[].signatures`) when they list any, so a doctored mirror download can't set the pin; any APK whose lineage lacks the pin is refused (upload 400, build fails). The admin can forget the pin.
 
 ## 6. Patch selector (mirrors Morphe Android manager)
 
@@ -95,18 +96,18 @@ Behind a `Source` trait (`list_versions`, `fetch(package, version) -> apk|apkm|x
 
 - Model: **App → Profile → Build**. Multiple profiles per app (second profile needs the package-rename patch to co-install).
 - Version targeting per profile:
-  - default: bundle's **Recommended** version; if the source lacks it, next **Supported** version.
+  - default: bundle's **Recommended** version if it can be had (stored, or offered by the app's stores at the last check); else the supported version with the most patches (newest on ties) that can; else the recommended one (the build then says what to upload).
   - options: **pin exact version**, **allow experimental**, **allow `--force`** (off by default).
 - **Architectures:** checkboxes per profile — `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` — all checked by default; unchecked ones are stripped via `--striplibs`.
 
 ## 8. Builds & jobs
 
 - Job queue in SQLite, single worker (patching is RAM-heavy). One table, `build`, is both the job and its record (status `queued → running → succeeded|failed|cancelled`). Builds left `running` by a stopped server are marked failed at start. One queued/running build per profile (a partial unique index; 409 otherwise).
-- **APK choice:** a build uses the newest upload of the profile's target version, or an upload picked explicitly (`apk_file_id`, e.g. an older version). No upload of the target version → the build fails saying which version to upload.
+- **APK choice:** a build uses the newest stored APK of the profile's target version, or one picked explicitly (`apk_file_id`, e.g. an older version). None stored → it is downloaded from the app's stores in order (§5); a file a store gives that is refused (wrong version or signer) moves on to the next store. Nothing works → the build fails saying which version to upload.
 - **Patch choice:** the profile's selection; a selected patch whose targets don't list the APK's version is skipped (logged and recorded) unless the profile allows `--force`. A version a patch lists only as experimental counts only with **allow experimental**. A selected, applicable patch with an empty required option fails the build before Java runs; so does nothing applicable being selected.
 - Rebuild = same profile and APK with the **current** selection and bundles (the record keeps what the old build used, including the APK's name and SHA-256). If that APK was deleted, rebuild is refused (409); start a new build instead. An APK a queued or running build uses can't be deleted. Cancel stops the Java process. Each build runs in `DATA_DIR/work/<id>`, removed afterwards.
 - Events: `/api/events` (admin) sends `build` (status changes) and `build_log` (`index`, `line`) events; a client that falls behind gets `lagged` and refetches. `GET /api/builds/:id/log` returns the live lines while running, the stored log after.
-- **Triggers:** change-driven — new patch-bundle release or new target app version (poll every few hours). Manual "build now" always available.
+- **Triggers:** change-driven. A check (every `check_every_hours`, default 6, 0 = off; or `POST /api/check`) refreshes the enabled sources and applies their updates (setting `apply_source_updates`), records the versions each app's stores offer (`store_version`), and queues an `auto` build for every enabled profile whose **fingerprint** (target version + each source's bundle version) differs from its last non-cancelled build's, when the target can be had (setting `auto_build`). A build that failed after getting its APK has the fingerprint too, so it isn't retried until something changes; one that failed without an APK (a store was down) is retried by the next check. The last check's report is kept and shown on the Settings page. Manual "build now" always available.
 - Live logs + status via SSE.
 - Build record: bundle version(s), app version, effective patch selection + options snapshot, morphe-desktop version, result JSON, duration, artifact. One-click **rebuild**.
 - Retention: keep last N builds per profile, prune old originals/logs.
@@ -129,7 +130,7 @@ Behind a `Source` trait (`list_versions`, `fetch(package, version) -> apk|apkm|x
 - **DB:** SQLite via `sqlx` (migrations, compile-checked queries).
 - **Files:** `object_store` — local dir by default, S3/MinIO/R2 via config. Holds original APKs, patched APKs, bundles, option uploads, logs.
 - **Env (bootstrap only):** `DATA_DIR`, `BASE_URL`, `S3_*`, `KEYSTORE_PASSWORD`, `SECRET_KEY` (encrypts secrets in DB), `ADMIN_*`.
-- **DB/UI:** patch sources, Play credentials (encrypted), poll schedule, JVM memory, retention, etc.
+- **DB/UI:** patch sources, Play account (AAS token; encrypted with `SECRET_KEY` in step 7), poll schedule, JVM memory, retention, etc.
 - **Backup:** "Export backup" zip (DB + keystores + option uploads; no APKs). Restore from the setup wizard.
 
 ## 12. Data model (sketch)
@@ -137,13 +138,13 @@ Behind a `Source` trait (`list_versions`, `fetch(package, version) -> apk|apkm|x
 ```
 admin(id, username, password_hash, created_at)
 session(id, admin_id, expires_at)
-setting(key, value_json)
-secret(key, ciphertext)                          -- AAS token, etc.
+setting(key, value_json)                         -- automation, play account, last_check
 tool_version(id, kind['morphe-desktop'], version, path, active)
 patch_source(id, name, repo_url, prerelease, pinned_release, latest_release, verified, enabled)
 bundle(id, source_id, version, file_key, metadata_json, fetched_at)
-app(id, package_name, name, icon_color, apk_source['upload'|'play'])
-apk_file(id, app_id, version, version_code, kind, file_key, sha256, fetched_at)
+app(id, package_name, name, icon_color, apk_source['upload'|'play'|'apkpure'|'auto'],
+    signer_sha256, checked_at, check_error)
+store_version(app_id, store, version, version_code, seen_at)   -- offered at the last check
 profile(id, app_id, name, enabled, version_mode, pinned_version,
         allow_experimental, allow_force, abis_json)
 profile_source(profile_id, source_id)            -- which bundles apply
@@ -152,8 +153,8 @@ seen_patch(profile_id, bundle_source_id, patch_name)
 option_value(profile_id, bundle_source_id, patch_name, key, value_json)
 option_file(id, file_key, original_name, sha256)
 apk_file(id, app_id, version, version_code, min_sdk, architectures_json, is_bundle,
-         original_name, file_key, sha256, size, uploaded_at)
-build(id, profile_id, trigger, status, apk_file_id, app_version, plan_json
+         original_name, file_key, sha256, size, uploaded_at, origin, signers_json)
+build(id, profile_id, trigger, status, apk_file_id, app_version, target_version, fingerprint, plan_json
       (bundles, patches + options, skipped, abis, force), tool_version, report_json,
       error, artifact_key, artifact_name, sha256, size, log_key,
       queued_at, started_at, finished_at)          -- job and record in one
@@ -168,7 +169,8 @@ POST /api/setup                 first-run admin + optional backup restore
 POST /api/auth/login|logout     GET /api/auth/me
 GET/POST/PATCH/DELETE /api/sources[/:id]      POST /api/sources/:id/refresh|apply-update
 GET  /api/sources/:id/bundle   pinned bundle: manifest, per-app summaries, all patches (UI filters by app)
-GET/POST/PATCH/DELETE /api/apps[/:id]         GET /api/apps/available (packages the bundles support)
+GET/POST/PATCH/DELETE /api/apps[/:id] (PATCH {name?, apk_source?})   GET /api/apps/available (packages the bundles support)
+GET /api/apps/:id/versions   POST /api/apps/:id/check (ask its stores now)   DELETE /api/apps/:id/signer
 GET/POST /api/apps/:id/apks (multipart, 2 GB)  DELETE /api/apks/:id       POST /api/apps/:id/profiles {name, copy_from?}
 GET/PATCH/DELETE /api/profiles/:pid           (the last profile of an app can't be deleted)
 GET/PUT /api/profiles/:pid/selection          POST …/selection/reset {source_id?}
@@ -176,7 +178,9 @@ POST /api/profiles/:pid/option-files (multipart, 50 MB)   DELETE /api/option-fil
 POST /api/profiles/:pid/build {apk_file_id?}  GET /api/builds?app_id&profile_id&before&limit
 GET/DELETE /api/builds/:id   GET …/log|apk   POST …/rebuild|cancel   GET /api/keystore
 GET  /api/events                              SSE
-GET/PUT /api/settings           /api/settings/play   /api/settings/keystore (upload/export)
+GET /api/settings   PUT /api/settings/automation   PUT/DELETE /api/settings/play {email, oauth_token, device?}
+POST /api/check                 full update check now (409 while one runs)
+/api/settings/keystore (upload/export, step 7)
 GET/POST /api/tools/morphe      (versions, update, activate)
 GET  /api/backup                POST /api/backup/restore
 — public —
@@ -198,13 +202,13 @@ GET /downloads  /api/public/downloads  /dl/:build/:file  /repo/*  /obtainium.jso
 | 2 | Sources | Patch sources CRUD, release fetching/pinning, signature check, Java helper → metadata, patch browser |
 | 3 | Selector | Apps, profiles, full patch selector + option editor, seen-snapshot semantics, option file uploads, ABI checkboxes |
 | 4 | Builds | Manual APK upload, job queue, morphe-desktop invocation, SSE logs, build history, web downloads, keystore generation — **first usable release** |
-| 5 | Automation | Google Play source (gpapi spike first), version targeting, change detection + auto rebuild |
+| 5 | Automation | Google Play + APKPure sources, signer pinning, version targeting, change detection + auto rebuild |
 | 6 | Distribution | Signed F-Droid repo, Obtainium feed |
-| 7 | Polish | S3 backend, keystore upload/export, backup/restore, retention pruning, morphe-desktop update/rollback |
+| 7 | Polish | Encrypt DB secrets (keystore password, Play token) with `SECRET_KEY`, S3 backend, keystore upload/export, backup/restore, retention pruning, morphe-desktop update/rollback |
 
 ## 16. Open risks
 
-- `gpapi` split-APK support unverified → spike in M5; fallback `apkeep` binary.
+- APKPure's API is unofficial and may change or break; signer pinning keeps a bad download out, and uploads still work. Play needs a spare account that Google may lock. Split APKs from Play were checked end to end with YouTube (base + 3 splits packed into an `.apks`, merged by morphe-desktop).
 - Helper depends on the `morphe-patcher` API inside the desktop jar (public classes: `PatchKt.loadPatchesFromJar`, `Patch`, `Option`, `Compatibility`, `PatchBundleManifest`, `PatchBundleSignature`); API changes in Morphe may need helper updates — pin and test against each new desktop release before activating.
 - Option schema fields in `patches-list.json` not verified verbatim; helper output (from the patcher itself) is the source of truth.
 - Distributing patched proprietary APKs: keep to LAN/personal use.

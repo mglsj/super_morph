@@ -22,6 +22,7 @@ use supermorph::{
     metadata::BundleMetadata,
     morphe::{ApkInfo, NewKeystore, PatchReport, PatchRun, PatchTool},
     state::Services,
+    stores::{AppStores, PlayAccount, RemoteVersion, Store},
 };
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +33,7 @@ pub struct TestApp {
     pub state: AppState,
     pub github: Arc<FakeGitHub>,
     pub tool: Arc<FileTool>,
+    pub stores: Arc<FakeStores>,
     _dir: TempDir,
 }
 
@@ -46,9 +48,11 @@ pub async fn spawn() -> TestApp {
     let config = Config::for_data_dir(dir.path().to_path_buf());
     let github = Arc::new(FakeGitHub::default());
     let tool = Arc::new(FileTool::default());
+    let stores = Arc::new(FakeStores::default());
     let services = Services {
         github: github.clone(),
         patch_tool: tool.clone(),
+        stores: stores.clone(),
     };
     let state = AppState::init_with(config, services).await.unwrap();
     state.start_worker();
@@ -57,6 +61,7 @@ pub async fn spawn() -> TestApp {
         state,
         github,
         tool,
+        stores,
         _dir: dir,
     }
 }
@@ -213,6 +218,10 @@ impl PatchTool for FileTool {
             min_sdk: Some(26),
             architectures: vec!["arm64-v8a".into(), "x86".into()],
             is_bundle: false,
+            signers: match v["signers"].as_array() {
+                Some(a) => a.iter().filter_map(|s| s.as_str().map(Into::into)).collect(),
+                None => vec![DEFAULT_SIGNER.into()],
+            },
         })
     }
 
@@ -290,6 +299,112 @@ impl PatchTool for FileTool {
             applied_patches: applied,
             ..Default::default()
         })
+    }
+}
+
+/// The signer of fake APKs that don't name one.
+pub const DEFAULT_SIGNER: &str = "5dca4cca7f1b8600bce3e36c1f95d9b70eb100ac412f0664193b72c0b61e9443";
+
+/// Fake APK bytes signed with the given certificates.
+pub fn signed_apk(package: &str, version: &str, signers: &[&str]) -> Vec<u8> {
+    json!({"packageName": package, "versionName": version, "signers": signers})
+        .to_string()
+        .into_bytes()
+}
+
+/// Versions with their file bytes, newest first.
+type Offers = Vec<(RemoteVersion, Vec<u8>)>;
+
+/// In-memory app stores. Play offers only the newest version it has.
+#[derive(Default)]
+pub struct FakeStores {
+    /// (store, package) → versions with their file bytes, newest first.
+    offers: Mutex<HashMap<(Store, String), Offers>>,
+    /// Stores that fail every call.
+    pub broken: Mutex<Vec<Store>>,
+    /// (store, version) of each download.
+    pub downloads: Mutex<Vec<(Store, String)>>,
+}
+
+impl FakeStores {
+    /// Offers `version` as the newest so far.
+    pub fn offer(&self, store: Store, package: &str, version: &str, code: i64, bytes: Vec<u8>) {
+        let v = RemoteVersion {
+            version: version.into(),
+            version_code: Some(code),
+        };
+        self.offers
+            .lock()
+            .unwrap()
+            .entry((store, package.into()))
+            .or_default()
+            .insert(0, (v, bytes));
+    }
+
+    fn check(&self, store: Store, play: Option<&PlayAccount>) -> anyhow::Result<()> {
+        if self.broken.lock().unwrap().contains(&store) {
+            anyhow::bail!("store unavailable");
+        }
+        if store == Store::Play && play.is_none_or(|a| a.aas_token != "aas-token") {
+            anyhow::bail!("not signed in");
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl AppStores for FakeStores {
+    async fn play_sign_in(&self, email: &str, oauth_token: &str, device: &str) -> anyhow::Result<PlayAccount> {
+        if oauth_token != "oauth2_4/good" {
+            anyhow::bail!("Google rejected the token");
+        }
+        Ok(PlayAccount {
+            email: email.into(),
+            aas_token: "aas-token".into(),
+            device: device.into(),
+        })
+    }
+
+    async fn versions(
+        &self,
+        store: Store,
+        package: &str,
+        play: Option<&PlayAccount>,
+    ) -> anyhow::Result<Vec<RemoteVersion>> {
+        self.check(store, play)?;
+        let offers = self.offers.lock().unwrap();
+        let all = offers.get(&(store, package.to_string()));
+        let versions = all.into_iter().flatten().map(|(v, _)| v.clone());
+        Ok(match store {
+            Store::Play => versions.take(1).collect(),
+            Store::Apkpure => versions.collect(),
+        })
+    }
+
+    async fn download(
+        &self,
+        store: Store,
+        package: &str,
+        version: &RemoteVersion,
+        play: Option<&PlayAccount>,
+        dir: &Path,
+    ) -> anyhow::Result<std::path::PathBuf> {
+        self.check(store, play)?;
+        let bytes = self
+            .offers
+            .lock()
+            .unwrap()
+            .get(&(store, package.to_string()))
+            .and_then(|o| {
+                o.iter()
+                    .find(|(v, _)| v.version == version.version)
+                    .map(|(_, b)| b.clone())
+            })
+            .ok_or_else(|| anyhow::anyhow!("no such version"))?;
+        self.downloads.lock().unwrap().push((store, version.version.clone()));
+        let path = dir.join(format!("{package}-{}.apk", version.version));
+        std::fs::write(&path, bytes)?;
+        Ok(path)
     }
 }
 

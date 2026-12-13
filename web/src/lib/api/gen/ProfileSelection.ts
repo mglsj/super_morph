@@ -10,7 +10,8 @@ import type { VersionSummary } from "./VersionSummary";
  */
 export type ProfileSelection = { app: App, profile: ProfileView, 
 /**
- * Version builds will target: the pinned one, or the recommended one.
+ * Version builds will target: the pinned one, or the recommended one
+ * if it can be had (else the best supported one that can).
  */
 target_version: string | null, recommended_version: string | null, 
 /**

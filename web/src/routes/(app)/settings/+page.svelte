@@ -1,5 +1,231 @@
 <script lang="ts">
-	import ComingSoon from '#lib/components/app/coming-soon.svelte';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as RadioGroup from '#lib/components/ui/radio-group/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
+	import { api } from '#lib/api/client.js';
+	import { withToast } from '#lib/toast.js';
+	import { plural, timeAgo } from '#lib/format.js';
+	import type { SettingsView } from '#lib/api/gen/SettingsView.js';
+	import type { Automation } from '#lib/api/gen/Automation.js';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Store from '@lucide/svelte/icons/store';
+
+	let { data } = $props();
+
+	let settings = $state<SettingsView>() as SettingsView;
+	let automation = $state<Automation>() as Automation;
+	$effect.pre(() => {
+		settings = data.settings;
+		automation = { ...data.settings.automation };
+	});
+
+	let email = $state('');
+	let token = $state('');
+	let device = $state('px_9a');
+	let connecting = $state(false);
+	let removeOpen = $state(false);
+	let busy = $state(false);
+	let saving = $state(false);
+	let checking = $state(false);
+
+	const dirty = $derived(JSON.stringify(automation) !== JSON.stringify(settings.automation));
+	const report = $derived(settings.last_check);
+
+	async function connect(e: SubmitEvent) {
+		e.preventDefault();
+		connecting = true;
+		const s = await withToast(
+			() => api().setPlay({ email, oauth_token: token, device }),
+			'Signed in to Google Play'
+		);
+		if (s) {
+			settings = s;
+			token = '';
+		}
+		connecting = false;
+	}
+
+	async function disconnect() {
+		busy = true;
+		const s = await withToast(() => api().removePlay(), 'Google Play account removed');
+		if (s) {
+			settings = s;
+			removeOpen = false;
+		}
+		busy = false;
+	}
+
+	async function save(e: SubmitEvent) {
+		e.preventDefault();
+		saving = true;
+		const s = await withToast(() => api().setAutomation(automation), 'Saved');
+		if (s) {
+			settings = s;
+			automation = { ...s.automation };
+		}
+		saving = false;
+	}
+
+	async function checkNow() {
+		checking = true;
+		const r = await withToast(() => api().check());
+		if (r) settings.last_check = r;
+		checking = false;
+	}
 </script>
 
-<ComingSoon title="Settings" description="Google Play, signing keys, schedule and storage." step={5} />
+<div class="mx-auto grid max-w-3xl gap-6">
+	<div>
+		<h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
+		<p class="text-muted-foreground text-sm">Update checks and the Google Play account.</p>
+	</div>
+
+	<Card.Root>
+		<Card.Header>
+			<Card.Title>Update checks</Card.Title>
+			<Card.Description>
+				Looks for new patch bundle releases and app versions, and builds the profiles whose target version or
+				bundles changed. A failed build is retried only after something changes again.
+			</Card.Description>
+			<Card.Action>
+				<Button variant="outline" disabled={checking} onclick={checkNow}>
+					<RefreshCw class="size-4 {checking ? 'animate-spin' : ''}" /> Check now
+				</Button>
+			</Card.Action>
+		</Card.Header>
+		<Card.Content>
+			<form class="grid gap-4" onsubmit={save}>
+				<div class="flex items-center justify-between gap-4">
+					<Label for="hours" class="grid gap-1 font-normal">
+						<span class="font-medium">Check every</span>
+						<span class="text-muted-foreground text-sm">Hours between checks; 0 turns them off.</span>
+					</Label>
+					<div class="flex items-center gap-2">
+						<Input id="hours" type="number" min="0" max="168" class="w-20" bind:value={automation.check_every_hours} />
+						<span class="text-muted-foreground text-sm">hours</span>
+					</div>
+				</div>
+				<div class="flex items-center justify-between gap-4">
+					<Label for="apply" class="grid gap-1 font-normal">
+						<span class="font-medium">Apply patch bundle updates</span>
+						<span class="text-muted-foreground text-sm">
+							Move sources to new releases on their own (the signer is still checked). Off: they wait on the
+							Patch sources page.
+						</span>
+					</Label>
+					<Switch id="apply" bind:checked={automation.apply_source_updates} />
+				</div>
+				<div class="flex items-center justify-between gap-4">
+					<Label for="auto" class="grid gap-1 font-normal">
+						<span class="font-medium">Build automatically</span>
+						<span class="text-muted-foreground text-sm">Queue builds of enabled profiles when something changed.</span>
+					</Label>
+					<Switch id="auto" bind:checked={automation.auto_build} />
+				</div>
+				<div>
+					<Button type="submit" disabled={!dirty || saving}>Save</Button>
+				</div>
+			</form>
+		</Card.Content>
+		<Card.Footer class="text-muted-foreground grid gap-1 border-t text-sm">
+			{#if report}
+				<div>
+					Last check {timeAgo(report.finished_at)}: {plural(report.apps_checked, 'app')} looked up,
+					{plural(report.builds_queued.length, 'build')} queued{#if report.sources_updated.length}, updated {report.sources_updated.join(
+							', '
+						)}{/if}.
+					{#if report.builds_queued.length}<a class="underline" href="/builds">See builds</a>{/if}
+				</div>
+				{#if report.updates_available.length}
+					<div>
+						Waiting: {report.updates_available.join(', ')} (<a class="underline" href="/sources">apply</a>).
+					</div>
+				{/if}
+				{#each report.errors as error, i (i)}
+					<div class="text-destructive">{error}</div>
+				{/each}
+			{:else}
+				No check has run yet.
+			{/if}
+		</Card.Footer>
+	</Card.Root>
+
+	<Card.Root>
+		<Card.Header>
+			<Card.Title class="flex items-center gap-2"><Store class="size-4" /> Google Play</Card.Title>
+			<Card.Description>
+				Downloads the latest version of apps set to Google Play. Use a spare Google account, not your own: Google
+				can lock accounts used this way.
+			</Card.Description>
+		</Card.Header>
+		<Card.Content>
+			{#if settings.play}
+				<div class="flex flex-wrap items-center gap-3 text-sm">
+					<div class="flex-1">
+						<div class="font-medium">{settings.play.email}</div>
+						<div class="text-muted-foreground">
+							As a {settings.play_devices.find((d) => d.id === settings.play?.device)?.label ?? settings.play.device}
+						</div>
+					</div>
+					<Button variant="outline" onclick={() => (removeOpen = true)}>Remove</Button>
+				</div>
+			{:else}
+				<form class="grid gap-4" onsubmit={connect}>
+					<ol class="text-muted-foreground list-decimal space-y-1 pl-5 text-sm">
+						<li>
+							In a private browser window, open
+							<a class="underline" href="https://accounts.google.com/EmbeddedSetup" target="_blank" rel="noreferrer"
+								>accounts.google.com/EmbeddedSetup</a
+							>, sign in with the spare account and accept the terms.
+						</li>
+						<li>
+							Open the developer tools, find the cookies of accounts.google.com and copy the value of
+							<code>oauth_token</code> (it starts with <code>oauth2_4/</code>).
+						</li>
+						<li>Paste it below within a few minutes: it works once, and is exchanged for a lasting token.</li>
+					</ol>
+					<div class="grid gap-2">
+						<Label for="email">Email</Label>
+						<Input id="email" type="email" autocomplete="off" required bind:value={email} />
+					</div>
+					<div class="grid gap-2">
+						<Label for="token">oauth_token</Label>
+						<Input id="token" type="password" autocomplete="off" required placeholder="oauth2_4/…" bind:value={token} />
+					</div>
+					<div class="grid gap-2">
+						<Label>Device</Label>
+						<p class="text-muted-foreground text-sm">
+							Play sends the split APKs this device needs (CPU, screen density). Pick one like the phones you
+							install on.
+						</p>
+						<RadioGroup.Root bind:value={device} class="grid gap-2 sm:grid-cols-2">
+							{#each settings.play_devices as d (d.id)}
+								<div class="flex items-center gap-2">
+									<RadioGroup.Item value={d.id} id="dev-{d.id}" />
+									<Label for="dev-{d.id}" class="font-normal">{d.label}</Label>
+								</div>
+							{/each}
+						</RadioGroup.Root>
+					</div>
+					<div>
+						<Button type="submit" disabled={connecting}>{connecting ? 'Signing in…' : 'Sign in'}</Button>
+					</div>
+				</form>
+			{/if}
+		</Card.Content>
+	</Card.Root>
+</div>
+
+<ConfirmDialog
+	bind:open={removeOpen}
+	title="Remove the Google Play account?"
+	description="Apps set to Google Play can't download until another account is added. Downloaded APKs are kept."
+	confirm="Remove"
+	destructive
+	{busy}
+	onconfirm={disconnect}
+/>

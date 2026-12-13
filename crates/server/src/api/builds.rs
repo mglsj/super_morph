@@ -65,7 +65,9 @@ pub async fn upload_apk(
         }
         file.flush().await.map_err(anyhow::Error::from)?;
         drop(file);
-        return Ok(Json(apk_files::add(&state, app_id, tmp.path(), &name).await?));
+        return Ok(Json(
+            apk_files::add(&state, app_id, tmp.path(), &name, apk_files::ApkOrigin::Upload, None).await?,
+        ));
     }
     Err(ApiError::BadRequest("send the file in a form field named file".into()))
 }

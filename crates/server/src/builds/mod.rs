@@ -92,6 +92,8 @@ pub struct BuildView {
     pub status: BuildStatus,
     pub apk_file_id: Option<i64>,
     pub app_version: Option<String>,
+    /// The version an automatic build was queued for.
+    pub target_version: Option<String>,
     #[sqlx(json(nullable))]
     pub plan: Option<BuildPlan>,
     pub tool_version: Option<String>,
@@ -117,7 +119,7 @@ macro_rules! select_builds {
     ($rest:literal) => {
         concat!(
             "SELECT b.id, b.profile_id, p.name AS profile_name, a.id AS app_id, a.name AS app_name, a.package_name, ",
-            "b.trigger, b.status, b.apk_file_id, b.app_version, b.plan, b.tool_version, b.report, b.error, ",
+            "b.trigger, b.status, b.apk_file_id, b.app_version, b.target_version, b.plan, b.tool_version, b.report, b.error, ",
             "b.artifact_name, b.sha256, b.size, b.queued_at, b.started_at, b.finished_at, b.artifact_key, b.log_key ",
             "FROM build b JOIN profile p ON p.id = b.profile_id JOIN app a ON a.id = p.app_id ",
             $rest
@@ -276,6 +278,67 @@ pub async fn enqueue(
     trigger: BuildTrigger,
     apk_file_id: Option<i64>,
 ) -> Result<BuildView> {
+    insert(state, profile_id, trigger, apk_file_id, None).await
+}
+
+/// Queues an automatic build of `version`, made because the profile's
+/// [`fingerprint`] changed to `fingerprint`.
+pub async fn enqueue_auto(state: &AppState, profile_id: i64, version: &str, fingerprint: &str) -> Result<BuildView> {
+    insert(
+        state,
+        profile_id,
+        BuildTrigger::Auto,
+        None,
+        Some(AutoTarget { version, fingerprint }),
+    )
+    .await
+}
+
+/// What an automatic build is for: the version and the [`fingerprint`]
+/// that made it due.
+struct AutoTarget<'a> {
+    version: &'a str,
+    fingerprint: &'a str,
+}
+
+/// What a build of a profile is made from: the app version and each
+/// source's bundle version. A profile is rebuilt automatically when this
+/// differs from its last build's.
+pub fn fingerprint(app_version: &str, sel: &crate::selection::ProfileSelection) -> String {
+    let mut bundles: Vec<String> = sel
+        .sources
+        .iter()
+        .filter_map(|s| s.bundle_version.as_ref().map(|v| format!("{}={v}", s.source_id)))
+        .collect();
+    bundles.sort();
+    format!("{app_version}|{}", bundles.join(","))
+}
+
+/// The fingerprint of the profile's last build that counts for change
+/// detection. Cancelled builds don't count, nor builds that failed without
+/// an APK (a store was down, or a manual build stopped early): the next
+/// check tries again.
+pub async fn last_fingerprint(db: &SqlitePool, profile_id: i64) -> Result<Option<String>> {
+    let fp: Option<String> = sqlx::query_scalar(
+        "SELECT fingerprint FROM build WHERE profile_id = ? AND fingerprint IS NOT NULL AND status != ?
+             AND NOT (status = ? AND apk_file_id IS NULL)
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(profile_id)
+    .bind(BuildStatus::Cancelled)
+    .bind(BuildStatus::Failed)
+    .fetch_optional(db)
+    .await?;
+    Ok(fp)
+}
+
+async fn insert(
+    state: &AppState,
+    profile_id: i64,
+    trigger: BuildTrigger,
+    apk_file_id: Option<i64>,
+    target: Option<AutoTarget<'_>>,
+) -> Result<BuildView> {
     let profile = profiles::get(&state.db, profile_id).await?;
     if let Some(id) = apk_file_id {
         let apk = apk_files::load(&state.db, id).await?;
@@ -285,12 +348,15 @@ pub async fn enqueue(
     }
     // A unique index allows one queued or running build per profile.
     let id = match sqlx::query(
-        "INSERT INTO build (profile_id, trigger, status, apk_file_id, queued_at) VALUES (?, ?, ?, ?, unixepoch())",
+        "INSERT INTO build (profile_id, trigger, status, apk_file_id, target_version, fingerprint, queued_at)
+         VALUES (?, ?, ?, ?, ?, ?, unixepoch())",
     )
     .bind(profile_id)
     .bind(trigger)
     .bind(BuildStatus::Queued)
     .bind(apk_file_id)
+    .bind(target.as_ref().map(|t| t.version))
+    .bind(target.as_ref().map(|t| t.fingerprint))
     .execute(&state.db)
     .await
     {
