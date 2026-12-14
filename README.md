@@ -7,10 +7,10 @@ Self-hosted server that downloads Android apps, patches them with [Morphe](https
 ## Running with Docker
 
 ```sh
-docker compose -f docker/compose.yaml up -d
+docker compose up -d
 ```
 
-Then open `http://<server>:8080` and create the admin account, or restore a backup. Data lives in the `data` volume. Set `BASE_URL` to the address phones use (see the compose file for the other settings). Images for amd64 and arm64 are built by CI (`.github/workflows/ci.yml`) and pushed to GHCR.
+Then open `http://<server>:8080` and create the admin account, or restore a backup. Data lives in the `data` volume. Set `BASE_URL` to the address phones use in `compose.yaml`, and secrets such as `SECRET_KEY` or `GITHUB_TOKEN` in a `.env` file next to it (see the comments in `compose.yaml`). Images for amd64 and arm64 are built by CI (`.github/workflows/ci.yml`) and pushed to GHCR.
 
 ## Backups and keys
 
@@ -42,7 +42,7 @@ Old builds are pruned after each build: Settings → Builds sets how many are ke
 
 ## Development
 
-Requirements: Rust (stable), Node 22+ with pnpm, and an OpenJDK 21+ build such as Temurin (`javac`, `jar`, `java`). Oracle's JDK can't sign patched APKs: it rejects the signing library bundled in morphe-desktop.
+Requirements: Rust (stable), Bun 1.4+, and an OpenJDK 21+ build such as Temurin (`javac`, `jar`, `java`). Oracle's JDK can't sign patched APKs: it rejects the signing library bundled in morphe-desktop.
 
 ```sh
 # Metadata helper (downloads morphe-desktop to compile against, or pass its path)
@@ -52,12 +52,12 @@ helper/build.sh
 cargo run -p supermorph
 
 # Web UI with hot reload on :5173, proxying /api to :8080
-cd web && pnpm install && pnpm dev
+cd web && bun install && bun run dev
 ```
 
-`cargo test` runs the server tests, `cd web && pnpm test` the UI tests; `cargo test` also regenerates the TypeScript API types in `web/src/lib/api/gen`.
+`cargo test` runs the server tests, `cd web && bun run test` the UI tests; `cargo test` also regenerates the TypeScript API types in `web/src/lib/api/gen`.
 
-To serve the built UI from the Rust server: `cd web && pnpm build`, then run the server with `WEB_DIR=web/build`.
+To serve the built UI from the Rust server: `cd web && bun run build`, then run the server with `WEB_DIR=web/build`.
 
 ## Configuration
 

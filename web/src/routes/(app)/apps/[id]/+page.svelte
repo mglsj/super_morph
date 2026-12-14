@@ -33,20 +33,13 @@
 
 	let { data } = $props();
 
-	let selections = $state<ProfileSelection[]>([]);
-	let apks = $state<ApkFileView[]>([]);
-	let builds = $state<BuildView[]>([]);
-	let app = $state<AppView>() as AppView;
-	let versions = $state<AppVersions>() as AppVersions;
-	let tab = $state('');
-	$effect.pre(() => {
-		selections = data.selections;
-		apks = data.apks;
-		builds = data.builds;
-		app = data.app;
-		versions = data.versions;
-		tab = String(data.profileId ?? '');
-	});
+	// Reset from `data` on navigation; reassigned as things change here.
+	let selections = $derived<ProfileSelection[]>(data.selections);
+	let apks = $derived<ApkFileView[]>(data.apks);
+	let builds = $derived<BuildView[]>(data.builds);
+	let app = $derived<AppView>(data.app);
+	let versions = $derived<AppVersions>(data.versions);
+	let tab = $derived(String(data.profileId ?? ''));
 	const targets = $derived([
 		...new Set(selections.map((s) => s.target_version).filter((v): v is string => v !== null))
 	]);
@@ -117,7 +110,7 @@
 			onconfirm={removeApp}
 		/>
 		<Button variant="ghost" size="sm" onclick={() => (deleteApp = true)}>
-			<Trash2 class="size-4" /> Remove app
+			<Trash2 data-icon="inline-start" /> Remove app
 		</Button>
 	</div>
 
@@ -153,7 +146,7 @@
 							</div>
 						</div>
 						{#if c.warnings}
-							<Badge variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400">
+							<Badge variant="outline" class="border-warning/40 text-warning">
 								<TriangleAlert class="size-3" /> Needs review
 							</Badge>
 						{/if}
@@ -162,7 +155,7 @@
 							disabled={starting === s.profile.id || builds.some((b) => b.profile_id === s.profile.id && isActive(b.status))}
 							onclick={() => build(s)}
 						>
-							<Hammer class="size-4" /> Build
+							<Hammer data-icon="inline-start" /> Build
 						</Button>
 					</Card.Content>
 					{#if c.missingBundles.length}
@@ -220,7 +213,7 @@
 							deleteProfileOpen = true;
 						}}
 					>
-						<Trash2 class="size-4" /> Delete profile
+						<Trash2 data-icon="inline-start" /> Delete profile
 					</Button>
 				</div>
 			</Tabs.Content>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import { goto } from '$app/navigation';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
@@ -18,14 +19,14 @@
 	let busy = $state<string | null>(null);
 	let error = $state<string | null>(null);
 
-	$effect(() => {
-		if (!open) return;
+	function load(opened: boolean) {
+		if (!opened) return;
 		error = null;
 		api()
 			.availableApps()
 			.then((a) => (available = a))
 			.catch((e) => (error = errorMessage(e)));
-	});
+	}
 
 	const looksLikePackage = (q: string) => /^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(q.trim());
 
@@ -54,10 +55,10 @@
 	}
 </script>
 
-<Dialog.Root bind:open>
+<Dialog.Root bind:open onOpenChange={load}>
 	<Dialog.Trigger>
 		{#snippet child({ props })}
-			<Button {...props}><Plus class="size-4" /> Add app</Button>
+			<Button {...props}><Plus data-icon="inline-start" /> Add app</Button>
 		{/snippet}
 	</Dialog.Trigger>
 	<Dialog.Content class="sm:max-w-lg">
@@ -71,10 +72,18 @@
 		{#if error}
 			<Alert.Root variant="destructive"><Alert.Description>{error}</Alert.Description></Alert.Root>
 		{/if}
-		<div class="relative">
+		<search class="relative">
 			<Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-			<Input class="pl-8" placeholder="Search or enter a package name" bind:value={query} />
-		</div>
+			<Input
+				type="search"
+				class="pl-8"
+				placeholder="Search or enter a package name"
+				aria-label="Search apps or enter a package name"
+				enterkeyhint="search"
+				{...identifier}
+				bind:value={query}
+			/>
+		</search>
 		<div class="-mx-2 grid max-h-96 gap-1 overflow-y-auto px-2">
 			{#if available === null && !error}
 				{#each [1, 2, 3] as i (i)}<Skeleton class="h-14 w-full" />{/each}

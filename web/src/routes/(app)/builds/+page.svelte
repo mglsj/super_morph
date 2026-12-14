@@ -8,12 +8,8 @@
 
 	let { data } = $props();
 
-	let builds = $state<BuildView[]>([]);
-	let more = $state(false);
-	$effect.pre(() => {
-		builds = data.builds;
-		more = data.builds.length === PAGE;
-	});
+	let builds = $derived<BuildView[]>(data.builds);
+	let more = $derived(data.builds.length === PAGE);
 	let loading = $state(false);
 
 	async function loadMore() {

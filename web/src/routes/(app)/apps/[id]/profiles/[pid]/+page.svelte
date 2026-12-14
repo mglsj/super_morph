@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import { beforeNavigate } from '$app/navigation';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
@@ -178,10 +179,18 @@
 		class="bg-background/95 supports-backdrop-filter:bg-background/80 sticky top-0 z-10 -mx-2 grid gap-3 px-2 py-3 backdrop-blur"
 	>
 		<div class="flex flex-wrap items-center gap-3">
-			<div class="relative min-w-48 flex-1">
+			<search class="relative min-w-48 flex-1">
 				<Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-				<Input class="pl-8" placeholder="Search patches" bind:value={query} />
-			</div>
+				<Input
+					type="search"
+					class="pl-8"
+					placeholder="Search patches"
+					aria-label="Search patches"
+					enterkeyhint="search"
+					{...identifier}
+					bind:value={query}
+				/>
+			</search>
 			<span class="text-muted-foreground text-sm tabular-nums">{stats.selected} of {stats.total} selected</span>
 			<Button variant="outline" disabled={!dirty || saving} onclick={() => load(sel)}>Discard</Button>
 			<Button disabled={!dirty || saving} onclick={save}>{saving ? 'Saving…' : 'Save'}</Button>

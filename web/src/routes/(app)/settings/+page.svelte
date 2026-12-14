@@ -24,13 +24,12 @@
 
 	let { data } = $props();
 
-	let settings = $state<SettingsView>() as SettingsView;
+	let settings = $derived<SettingsView>(data.settings);
+	let keystore = $derived<KeystoreStatus>(data.keystore);
+	// Form copies, edited field by field (so deeply reactive state, not deriveds).
 	let automation = $state<Automation>() as Automation;
 	let repo = $state<RepoSettings>() as RepoSettings;
-	let keystore = $state<KeystoreStatus>() as KeystoreStatus;
 	$effect.pre(() => {
-		settings = data.settings;
-		keystore = data.keystore;
 		automation = { ...data.settings.automation };
 		repo = { ...data.settings.repo };
 	});
@@ -42,7 +41,7 @@
 		savingRepo = true;
 		const r = await withToast(() => api().setRepoSettings(repo), 'Saved');
 		if (r) {
-			settings.repo = r;
+			settings = { ...settings, repo: r };
 			repo = { ...r };
 		}
 		savingRepo = false;
@@ -98,7 +97,7 @@
 	async function checkNow() {
 		checking = true;
 		const r = await withToast(() => api().check());
-		if (r) settings.last_check = r;
+		if (r) settings = { ...settings, last_check: r };
 		checking = false;
 	}
 </script>
@@ -120,7 +119,7 @@
 			</Card.Description>
 			<Card.Action>
 				<Button variant="outline" disabled={checking} onclick={checkNow}>
-					<RefreshCw class="size-4 {checking ? 'animate-spin' : ''}" /> Check now
+					<RefreshCw class={[checking && 'animate-spin']} data-icon="inline-start" /> Check now
 				</Button>
 			</Card.Action>
 		</Card.Header>
@@ -204,7 +203,7 @@
 				</div>
 			{:else}
 				<form class="grid gap-4" onsubmit={connect}>
-					<ol class="text-muted-foreground list-decimal space-y-1 pl-5 text-sm">
+					<ol class="text-muted-foreground flex list-decimal flex-col gap-1 pl-5 text-sm">
 						<li>
 							In a private browser window, open
 							<a class="underline" href="https://accounts.google.com/EmbeddedSetup" target="_blank" rel="noreferrer"

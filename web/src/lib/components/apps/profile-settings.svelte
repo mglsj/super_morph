@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as RadioGroup from '#lib/components/ui/radio-group/index.js';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
@@ -28,10 +29,7 @@
 		{ abi: 'x86', note: 'Old emulators' }
 	];
 
-	let pinnedText = $state('');
-	$effect.pre(() => {
-		pinnedText = profile.pinned_version ?? selection.recommended_version ?? '';
-	});
+	let pinnedText = $derived(profile.pinned_version ?? selection.recommended_version ?? '');
 
 	async function save(u: ProfileUpdate) {
 		const updated = await withToast(() => api().updateProfile(profile.id, u));
@@ -96,6 +94,7 @@
 				<div class="grid gap-2 pl-7">
 					<Input
 						list="versions-{profile.id}"
+						{...identifier}
 						bind:value={pinnedText}
 						onchange={savePinned}
 						placeholder="e.g. 20.1.0"

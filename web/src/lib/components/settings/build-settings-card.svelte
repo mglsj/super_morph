@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -45,7 +46,7 @@
 						Heap for patching, like <code>2g</code> or <code>1536m</code>. Large apps such as YouTube need about 2g.
 					</span>
 				</Label>
-				<Input id="memory" class="w-24" required bind:value={form.java_memory} />
+				<Input id="memory" class="w-24" required {...identifier} bind:value={form.java_memory} />
 			</div>
 			<div class="flex items-center justify-between gap-4">
 				<Label for="timeout" class="grid gap-1 font-normal">

@@ -51,20 +51,20 @@
 	});
 </script>
 
-<div class="grid gap-1 px-4 py-3 {selected && !skipped ? '' : 'opacity-75'}">
+<div class={['grid gap-1 px-4 py-3', !(selected && !skipped) && 'opacity-75']}>
 	<div class="flex items-start gap-3">
 		<Checkbox {id} checked={selected && !skipped} disabled={skipped} onCheckedChange={ontoggle} class="mt-0.5" />
 		<div class="grid min-w-0 flex-1 gap-1">
 			<div class="flex flex-wrap items-center gap-1.5">
 				<label for={id} class="cursor-pointer leading-tight font-medium">{info.name}</label>
-				{#if patch.is_new}<Badge class="bg-sky-600 text-white hover:bg-sky-600">New</Badge>{/if}
+				{#if patch.is_new}<Badge class="bg-info text-info-foreground">New</Badge>{/if}
 				{#if !info.default}
-					<Badge variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400">Off by default</Badge>
+					<Badge variant="outline" class="border-warning/40 text-warning">Off by default</Badge>
 				{/if}
 				{#if skipped}
 					<Badge
 						variant="outline"
-						class="border-amber-500/40 text-amber-600 dark:text-amber-400"
+						class="border-warning/40 text-warning"
 						title="Builds skip it. Allow forcing unsupported versions on the profile to apply it anyway."
 					>
 						Skipped for {targetVersion}
@@ -92,10 +92,10 @@
 				aria-expanded={open}
 				aria-controls="{id}-options"
 			>
-				<SlidersHorizontal class="size-3.5" />
+				<SlidersHorizontal data-icon="inline-start" />
 				{#if changedCount}{changedCount}/{/if}{info.options.length}
-				{#if warnings}<TriangleAlert class="size-3.5 text-amber-500" />{/if}
-				<ChevronDown class="size-3.5 transition-transform {open ? 'rotate-180' : ''}" />
+				{#if warnings}<TriangleAlert class="text-warning size-3.5" />{/if}
+				<ChevronDown class={['size-3.5 transition-transform', open && 'rotate-180']} />
 			</Button>
 		{/if}
 	</div>

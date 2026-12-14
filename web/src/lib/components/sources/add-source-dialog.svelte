@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -39,7 +40,7 @@
 <Dialog.Root bind:open>
 	<Dialog.Trigger>
 		{#snippet child({ props })}
-			<Button {...props}><Plus class="size-4" /> Add source</Button>
+			<Button {...props}><Plus data-icon="inline-start" /> Add source</Button>
 		{/snippet}
 	</Dialog.Trigger>
 	<Dialog.Content class="sm:max-w-md">
@@ -56,7 +57,7 @@
 			{/if}
 			<div class="grid gap-2">
 				<Label for="repo">Repository</Label>
-				<Input id="repo" placeholder="owner/name or https://github.com/owner/name" required bind:value={repo} />
+				<Input id="repo" {...identifier} placeholder="owner/name or https://github.com/owner/name" required bind:value={repo} />
 			</div>
 			<div class="grid gap-2">
 				<Label for="name">Name <span class="text-muted-foreground">(optional)</span></Label>

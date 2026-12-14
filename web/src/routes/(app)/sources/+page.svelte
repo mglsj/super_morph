@@ -4,10 +4,7 @@
 	import type { SourceView } from '#lib/api/gen/SourceView.js';
 
 	let { data } = $props();
-	let sources = $state<SourceView[]>([]);
-	$effect.pre(() => {
-		sources = data.sources;
-	});
+	let sources = $derived<SourceView[]>(data.sources);
 
 	const replace = (s: SourceView) => (sources = sources.map((x) => (x.id === s.id ? s : x)));
 </script>

@@ -28,7 +28,7 @@
 		</div>
 		<div class="flex flex-wrap gap-1.5">
 			{#if !patch.default}
-				<Badge variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400" title="Not applied unless you turn it on">
+				<Badge variant="outline" class="border-warning/40 text-warning" title="Not applied unless you turn it on">
 					Off by default
 				</Badge>
 			{/if}
@@ -48,9 +48,9 @@
 			<Collapsible.Trigger>
 				{#snippet child({ props })}
 					<Button {...props} variant="ghost" size="sm" class="-ml-2 h-7">
-						<SlidersHorizontal class="size-3.5" />
+						<SlidersHorizontal data-icon="inline-start" />
 						{plural(patch.options.length, 'option')}
-						<ChevronDown class={`size-3.5 transition-transform ${optionsOpen ? 'rotate-180' : ''}`} />
+						<ChevronDown class={['transition-transform', optionsOpen && 'rotate-180']} data-icon="inline-end" />
 					</Button>
 				{/snippet}
 			</Collapsible.Trigger>

@@ -69,7 +69,7 @@
 		<Card.Action class="flex gap-1">
 			{#if source.bundle}
 				<Button variant="outline" size="sm" href={`/sources/${source.id}`}>
-					<ListTree class="size-4" /> Browse patches
+					<ListTree data-icon="inline-start" /> Browse patches
 				</Button>
 			{/if}
 			<Button variant="outline" size="sm" onclick={refresh} disabled={busy !== null}>
@@ -78,7 +78,7 @@
 			</Button>
 			{#if !source.official}
 				<Button variant="ghost" size="icon-sm" aria-label="Delete source" onclick={() => (confirmDelete = true)}>
-					<Trash2 class="size-4" />
+					<Trash2 />
 				</Button>
 			{/if}
 		</Card.Action>
@@ -91,9 +91,9 @@
 		{/if}
 
 		{#if source.update_available}
-			<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sm">
+			<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/30 bg-info/10 px-3 py-2 text-sm">
 				<span class="flex items-center gap-2">
-					<ArrowUpCircle class="size-4 text-sky-500" />
+					<ArrowUpCircle class="text-info size-4" />
 					New release <strong>{source.latest_tag}</strong> is available.
 				</span>
 				<Button size="sm" onclick={applyUpdate} disabled={busy !== null}>
@@ -117,12 +117,12 @@
 				<dt class="text-muted-foreground">Signature</dt>
 				<dd class="flex items-center gap-1.5 font-medium">
 					{#if source.pinned_signer}
-						<ShieldCheck class="size-4 text-emerald-500" />
+						<ShieldCheck class="text-success size-4" />
 						<span title={`Pinned key: ${source.pinned_signer}\nThis bundle: ${source.bundle?.signer ?? 'not downloaded'}`}>
 							{source.official ? 'Morphe key' : `Pinned ${shortKey(source.pinned_signer)}`}
 						</span>
 					{:else if source.bundle}
-						<ShieldAlert class="size-4 text-amber-500" /> Unsigned
+						<ShieldAlert class="text-warning size-4" /> Unsigned
 					{:else}
 						—
 					{/if}

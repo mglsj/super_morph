@@ -1,9 +1,24 @@
+# Not needed to build the image.
 .git
+.github
 .claude
+.vscode
+.idea
+docs
+*.md
+skills-lock.json
+# Build outputs and local data, rebuilt or made in the image.
 target
 data
 helper/build
 web/node_modules
 web/build
 web/.svelte-kit
+# Secrets and keys never go into the build context.
 **/.env
+**/.env.*
+**/.npmrc
+**/*.keystore
+**/*.jks
+**/*.p12
+**/*.pem

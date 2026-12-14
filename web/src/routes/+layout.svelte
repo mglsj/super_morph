@@ -13,6 +13,6 @@
 	<title>SuperMorph</title>
 </svelte:head>
 
-<ModeWatcher defaultMode="dark" />
+<ModeWatcher />
 <Toaster richColors />
 {@render children()}

@@ -94,7 +94,7 @@
 		{#if usesStores}
 			<Card.Action>
 				<Button variant="outline" disabled={checking} onclick={check}>
-					<RefreshCw class="size-4 {checking ? 'animate-spin' : ''}" /> Check now
+					<RefreshCw class={[checking && 'animate-spin']} data-icon="inline-start" /> Check now
 				</Button>
 			</Card.Action>
 		{/if}

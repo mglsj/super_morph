@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -216,6 +217,7 @@
 			<Input
 				{id}
 				class="w-36 font-mono"
+				{...identifier}
 				value={typeof value === 'string' ? value : ''}
 				oninput={(e) => {
 					const t = e.currentTarget.value.trim();
@@ -297,7 +299,7 @@
 			{/if}
 			<div class="flex flex-wrap items-center gap-2">
 				<Button variant="outline" size="sm" disabled={uploading} onclick={() => document.getElementById(`${id}-upload`)?.click()}>
-					<Upload class="size-3.5" />
+					<Upload data-icon="inline-start" />
 					{uploading ? 'Uploading…' : 'Upload file'}
 				</Button>
 				<input id="{id}-upload" type="file" class="hidden" {accept} onchange={upload} />
@@ -330,7 +332,7 @@
 	{/if}
 	{#if error}<span class="text-destructive text-xs">{error}</span>{/if}
 	{#if warning}
-		<span class="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+		<span class="flex items-center gap-1 text-xs text-warning">
 			<TriangleAlert class="size-3" />
 			{warning}
 		</span>

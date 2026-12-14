@@ -39,7 +39,7 @@ crates/server      axum API, worker, sources, scheduler
 crates/fdroid      F-Droid index generation + signing (split out if it grows)
 web/               SvelteKit (adapter-static), Tailwind v4, shadcn-svelte
 helper/            Java: loads .mpp via the desktop jar, dumps metadata JSON
-docker/            multi-stage Dockerfile, compose.yaml
+Dockerfile         multi-stage image; compose.yaml runs it
 docs/
 ```
 TS API types are generated from Rust (`ts-rs` or `specta`).
@@ -134,7 +134,7 @@ Per app (`apk_source`): **upload** only, **play**, **apkpure**, or **auto** (Pla
 - **Env (bootstrap only):** `DATA_DIR`, `BASE_URL`, `S3_*`, `KEYSTORE_PASSWORD`, `SECRET_KEY` (encrypts secrets in DB), `ADMIN_*`.
 - **DB/UI:** patch sources, Play account (AAS token, encrypted), poll schedule, JVM memory, build time limit, retention, repo name.
 - **Backup:** Settings → "Download backup": a zip encrypted with a passphrase (AES-256) holding the DB (sessions dropped, secrets decrypted so it restores under another `SECRET_KEY`), keystores, option uploads and patch bundles; no APKs, build files or logs. Restored from the setup page (only while no admin exists): the DB is migrated to the current schema, secrets sealed with this server's key, every table replaced; build records stay (their version codes keep new builds updates) without files, APK rows and other machines' tool jars go, and fingerprints are cleared so the next check rebuilds everything enabled.
-- **Docker:** `docker/Dockerfile` (web UI and helper built once, server cross-compiled with `xx` for amd64/arm64, Temurin 21 JRE, non-root, `/data` volume, healthcheck on `/healthz`) and `docker/compose.yaml`. GitHub Actions (`.github/workflows/ci.yml`): fmt, clippy, tests, generated types up to date, web check/test/build, helper build, then the multi-arch image to GHCR.
+- **Docker:** `Dockerfile` (web UI and helper built once, server cross-compiled with `xx` for amd64/arm64, Temurin 21 JRE, non-root, `/data` volume, healthcheck on `/healthz`) and `compose.yaml` (secrets from an optional `.env`). GitHub Actions (`.github/workflows/ci.yml`): fmt, clippy, tests, generated types up to date, web check/test/build, helper build, then the multi-arch image to GHCR.
 
 ## 12. Data model (sketch)
 

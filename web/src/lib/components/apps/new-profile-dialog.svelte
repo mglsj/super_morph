@@ -40,7 +40,7 @@
 <Dialog.Root bind:open>
 	<Dialog.Trigger>
 		{#snippet child({ props })}
-			<Button {...props} variant="outline" size="sm"><Plus class="size-4" /> New profile</Button>
+			<Button {...props} variant="outline" size="sm"><Plus data-icon="inline-start" /> New profile</Button>
 		{/snippet}
 	</Dialog.Trigger>
 	<Dialog.Content class="sm:max-w-md">

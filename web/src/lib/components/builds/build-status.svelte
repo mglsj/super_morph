@@ -13,8 +13,8 @@
 
 	const look = {
 		queued: { icon: Clock, class: 'text-muted-foreground' },
-		running: { icon: LoaderCircle, class: 'border-sky-500/40 text-sky-600 dark:text-sky-400' },
-		succeeded: { icon: CircleCheck, class: 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400' },
+		running: { icon: LoaderCircle, class: 'border-info/40 text-info' },
+		succeeded: { icon: CircleCheck, class: 'border-success/40 text-success' },
 		failed: { icon: CircleX, class: 'border-destructive/40 text-destructive' },
 		cancelled: { icon: CircleSlash, class: 'text-muted-foreground' }
 	} as const;

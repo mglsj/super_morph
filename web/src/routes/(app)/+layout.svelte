@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { toggleMode } from 'mode-watcher';
+	import { setMode, userPrefersMode } from 'mode-watcher';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { api } from '#lib/api/client.js';
 	import { cn } from '#lib/utils.js';
@@ -13,9 +13,19 @@
 	import Settings from '@lucide/svelte/icons/settings';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import SunMoon from '@lucide/svelte/icons/sun-moon';
+	import Sun from '@lucide/svelte/icons/sun';
+	import Moon from '@lucide/svelte/icons/moon';
 	import Download from '@lucide/svelte/icons/download';
 
 	let { data, children } = $props();
+
+	/** The theme button cycles: follow the system, then light, then dark. */
+	const themes = {
+		system: { label: 'System', icon: SunMoon, next: 'light' },
+		light: { label: 'Light', icon: Sun, next: 'dark' },
+		dark: { label: 'Dark', icon: Moon, next: 'system' }
+	} as const;
+	const theme = $derived(themes[userPrefersMode.current]);
 
 	const nav = [
 		{ href: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -68,11 +78,17 @@
 		<div class="mt-auto flex items-center justify-between gap-2 border-t px-2 pt-3">
 			<span class="text-muted-foreground truncate text-sm">{data.me.username}</span>
 			<div class="flex">
-				<Button variant="ghost" size="icon" onclick={toggleMode} aria-label="Toggle theme">
-					<SunMoon class="size-4" />
+				<Button
+					variant="ghost"
+					size="icon"
+					onclick={() => setMode(theme.next)}
+					aria-label="Theme: {theme.label}. Switch to {themes[theme.next].label}"
+					title="Theme: {theme.label}"
+				>
+					<theme.icon />
 				</Button>
 				<Button variant="ghost" size="icon" onclick={logout} aria-label="Sign out">
-					<LogOut class="size-4" />
+					<LogOut />
 				</Button>
 			</div>
 		</div>

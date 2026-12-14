@@ -39,7 +39,7 @@
 			<Card.Description>Create the admin account. You'll use it to manage apps, patches and builds.</Card.Description>
 		</Card.Header>
 		<Card.Content>
-			<CredentialsForm submitLabel="Create admin account" confirmPassword onsubmit={setup} />
+			<CredentialsForm submitLabel="Create admin account" newPassword onsubmit={setup} />
 		</Card.Content>
 	</Card.Root>
 

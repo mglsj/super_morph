@@ -1,0 +1,35 @@
+# docker compose up -d   (Compose 2.24 or later)
+# Then open http://<this machine>:8080 and create the admin account (or
+# restore a backup).
+services:
+  supermorph:
+    build: .
+    image: supermorph:local
+    restart: unless-stopped
+    ports:
+      # On every interface: phones on the network install from it. Use
+      # "127.0.0.1:8080:8080" behind a reverse proxy on this machine.
+      - "8080:8080"
+    volumes:
+      # Database, signing keys, the secret key, APKs and builds.
+      - data:/data
+    # Secrets go in .env next to this file (kept out of git), for example:
+    #   SECRET_KEY=…            encrypts secrets in the database; without it
+    #                           DATA_DIR/secret.key is made (and kept in the volume)
+    #   GITHUB_TOKEN=…          avoids GitHub's 60 requests/hour anonymous limit
+    #   S3_ACCESS_KEY_ID=…      with the S3_* settings below
+    #   S3_SECRET_ACCESS_KEY=…
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # How phones reach the server: used in F-Droid repo links.
+      # BASE_URL: http://192.168.1.10:8080
+      # Builds need about 2 GB of Java heap for large apps (changeable in Settings).
+      JAVA_MEMORY: 2g
+      # Files in S3 (or MinIO, R2) instead of the data volume:
+      # S3_BUCKET: supermorph
+      # S3_ENDPOINT: http://minio:9000
+
+volumes:
+  data:

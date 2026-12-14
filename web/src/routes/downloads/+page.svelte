@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { tick } from 'svelte';
+	import { copyText } from '#lib/clipboard.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
@@ -29,12 +31,16 @@
 	/** `AB12 CD34 …`, as F-Droid shows fingerprints. */
 	const grouped = (hex: string) => hex.match(/.{1,4}/g)?.join(' ') ?? hex;
 
-	let copied = $state(false);
+	/** Result of the last copy, shown and announced for a moment. */
+	let copyResult = $state<'Copied' | 'Copy failed' | ''>('');
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	async function copyAddress() {
 		if (!data.repo) return;
-		await navigator.clipboard.writeText(data.repo.share_url);
-		copied = true;
-		setTimeout(() => (copied = false), 2000);
+		clearTimeout(copyTimer);
+		copyResult = '';
+		await tick(); // so a repeated result is announced again
+		copyResult = (await copyText(data.repo.share_url)) ? 'Copied' : 'Copy failed';
+		copyTimer = setTimeout(() => (copyResult = ''), 2000);
 	}
 </script>
 
@@ -61,8 +67,16 @@
 					<div class="flex flex-wrap gap-2">
 						<Button href={repo.fdroid_link}>Add the repository</Button>
 						<Button variant="outline" onclick={copyAddress}>
-							{#if copied}<Check class="size-4" /> Copied{:else}<Copy class="size-4" /> Copy address{/if}
+							{#if copyResult === 'Copied'}<Check data-icon="inline-start" />{:else}<Copy data-icon="inline-start" />{/if}
+							Copy address
 						</Button>
+						<!-- Visible and announced; outside the button, whose content isn't read as a live region. -->
+						<span
+							role="status"
+							class={['self-center text-sm', copyResult === 'Copy failed' ? 'text-destructive' : 'text-muted-foreground']}
+						>
+							{copyResult}
+						</span>
 					</div>
 					<div class="text-muted-foreground text-sm">
 						Or add it by hand: <span class="text-foreground font-mono break-all">{repo.address}</span>, and check the
@@ -79,11 +93,11 @@
 						import).
 					</div>
 					<div>
-						<Button variant="outline" href={repo.obtainium_url} download><Download class="size-4" /> Obtainium import file</Button>
+						<Button variant="outline" href={repo.obtainium_url} download><Download data-icon="inline-start" /> Obtainium import file</Button>
 					</div>
 				</div>
 				{#each repo.conflicts as conflict, i (i)}
-					<div class="flex items-start gap-2 text-sm text-amber-600 dark:text-amber-400">
+					<div class="flex items-start gap-2 text-sm text-warning">
 						<TriangleAlert class="mt-0.5 size-4 shrink-0" />
 						{conflict}
 					</div>
@@ -124,7 +138,7 @@
 						{#if repoApp(d.build_id)}
 							<Button variant="outline" href={repoApp(d.build_id)?.obtainium_link}>Add to Obtainium</Button>
 						{/if}
-						<Button href={d.url} download><Download class="size-4" /> Download</Button>
+						<Button href={d.url} download><Download data-icon="inline-start" /> Download</Button>
 					</div>
 				{/each}
 			</Card.Content>

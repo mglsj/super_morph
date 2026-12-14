@@ -17,7 +17,7 @@ export default defineConfig({
 		})
 	],
 	server: {
-		// `pnpm dev` talks to `cargo run` on :8080.
+		// `bun run dev` talks to `cargo run` on :8080.
 		proxy: {
 			'/api': 'http://127.0.0.1:8080',
 			'/healthz': 'http://127.0.0.1:8080'

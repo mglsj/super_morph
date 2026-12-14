@@ -9,10 +9,7 @@
 
 	let { data } = $props();
 
-	let builds = $state<BuildView[]>([]);
-	$effect.pre(() => {
-		builds = data.builds;
-	});
+	let builds = $derived<BuildView[]>(data.builds);
 </script>
 
 <div class="mx-auto grid max-w-5xl gap-6">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
@@ -163,7 +164,7 @@
 			</div>
 			<div class="grid gap-2">
 				<Label for="ks-alias">Alias</Label>
-				<Input id="ks-alias" autocomplete="off" placeholder="The keystore's only key" bind:value={alias} />
+				<Input id="ks-alias" autocomplete="off" {...identifier} placeholder="The keystore's only key" bind:value={alias} />
 			</div>
 			<div class="grid gap-2">
 				<Label for="ks-keypass">Key password</Label>

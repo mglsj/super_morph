@@ -71,8 +71,8 @@
 			{@const d = buildDuration(b, now)}
 			{@const url = downloadUrl(b)}
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-				<a href="/builds/{b.id}" class="min-w-0 flex-1">
-					<div class="flex items-center gap-2 font-medium">
+				<a href="/builds/{b.id}" class="min-w-40 flex-1">
+					<div class="flex flex-wrap items-baseline gap-x-2 font-medium">
 						<span class="text-muted-foreground font-mono text-xs">#{b.id}</span>
 						{#if showApp}{b.app_name} ·{/if}
 						{b.profile_name}
@@ -93,16 +93,16 @@
 				<div class="flex gap-1">
 					{#if url}
 						<Button variant="ghost" size="icon" href={url} download aria-label="Download {b.artifact_name}">
-							<Download class="size-4" />
+							<Download />
 						</Button>
 					{/if}
 					{#if isActive(b.status)}
 						<Button variant="ghost" size="icon" onclick={() => cancel(b)} aria-label="Cancel build #{b.id}">
-							<Square class="size-4" />
+							<Square />
 						</Button>
 					{:else}
 						<Button variant="ghost" size="icon" onclick={() => rebuild(b)} aria-label="Rebuild #{b.id}">
-							<RotateCw class="size-4" />
+							<RotateCw />
 						</Button>
 					{/if}
 				</div>

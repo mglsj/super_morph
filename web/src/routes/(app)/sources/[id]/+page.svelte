@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { identifier } from '#lib/forms.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import PatchCard from '#lib/components/patches/patch-card.svelte';
@@ -81,10 +82,18 @@
 		</div>
 	{/if}
 
-	<div class="relative">
+	<search class="relative">
 		<Search class="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-		<Input class="pl-9" placeholder="Search patches by name or description" bind:value={query} />
-	</div>
+		<Input
+			type="search"
+			class="pl-9"
+			placeholder="Search patches by name or description"
+			aria-label="Search patches"
+			enterkeyhint="search"
+			{...identifier}
+			bind:value={query}
+		/>
+	</search>
 
 	{#if shownCount === 0}
 		<p class="text-muted-foreground py-10 text-center text-sm">No patches match.</p>
@@ -96,7 +105,7 @@
 					{section.title} <span class="opacity-70">· {section.patches.length}</span>
 				</h2>
 			{/if}
-			{#each section.patches as patch (patch.name)}
+			{#each section.patches as patch (patch)}
 				<PatchCard {patch} packageName={selectedName} />
 			{/each}
 		</section>

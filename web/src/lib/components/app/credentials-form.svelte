@@ -1,33 +1,32 @@
 <script lang="ts">
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
+	import { identifier } from '#lib/forms.js';
 	import type { Credentials } from '#lib/api/gen/Credentials.js';
 
 	let {
 		submitLabel,
-		confirmPassword = false,
+		newPassword = false,
 		onsubmit
 	}: {
 		submitLabel: string;
-		confirmPassword?: boolean;
+		/** Choosing a password (setup) rather than signing in: the browser can suggest a strong one. */
+		newPassword?: boolean;
 		onsubmit: (c: Credentials) => Promise<void>;
 	} = $props();
 
 	let username = $state('admin');
 	let password = $state('');
-	let confirm = $state('');
+	let showPassword = $state(false);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
 		error = null;
-		if (confirmPassword && password !== confirm) {
-			error = 'Passwords do not match.';
-			return;
-		}
 		busy = true;
 		try {
 			await onsubmit({ username, password });
@@ -39,7 +38,7 @@
 	}
 </script>
 
-<form class="grid gap-4" onsubmit={submit}>
+<form class="grid gap-4" method="POST" onsubmit={submit}>
 	{#if error}
 		<Alert.Root variant="destructive">
 			<Alert.Description>{error}</Alert.Description>
@@ -47,24 +46,37 @@
 	{/if}
 	<div class="grid gap-2">
 		<Label for="username">Username</Label>
-		<Input id="username" autocomplete="username" required bind:value={username} />
+		<Input
+			id="username"
+			name="username"
+			autocomplete="username"
+			enterkeyhint="next"
+			required
+			{...identifier}
+			bind:value={username}
+		/>
 	</div>
 	<div class="grid gap-2">
 		<Label for="password">Password</Label>
 		<Input
 			id="password"
-			type="password"
-			autocomplete={confirmPassword ? 'new-password' : 'current-password'}
+			name="password"
+			type={showPassword ? 'text' : 'password'}
+			autocomplete={newPassword ? 'new-password' : 'current-password'}
+			enterkeyhint="done"
 			required
-			minlength={confirmPassword ? 8 : undefined}
+			minlength={newPassword ? 8 : undefined}
+			aria-describedby={newPassword ? 'password-hint' : undefined}
+			{...identifier}
 			bind:value={password}
 		/>
-	</div>
-	{#if confirmPassword}
-		<div class="grid gap-2">
-			<Label for="confirm">Confirm password</Label>
-			<Input id="confirm" type="password" autocomplete="new-password" required bind:value={confirm} />
+		{#if newPassword}
+			<p id="password-hint" class="text-muted-foreground text-sm">At least 8 characters.</p>
+		{/if}
+		<div class="flex items-center gap-2">
+			<Checkbox id="show-password" bind:checked={showPassword} />
+			<Label for="show-password" class="font-normal">Show password</Label>
 		</div>
-	{/if}
+	</div>
 	<Button type="submit" disabled={busy}>{submitLabel}</Button>
 </form>

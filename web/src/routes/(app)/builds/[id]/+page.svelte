@@ -95,16 +95,16 @@
 			</p>
 		</div>
 		{#if url}
-			<Button href={url} download><Download class="size-4" /> Download</Button>
+			<Button href={url} download><Download data-icon="inline-start" /> Download</Button>
 		{/if}
 		{#if isActive(build.status)}
 			<Button variant="outline" onclick={() => withToast(() => api().cancelBuild(build.id))}>
-				<Square class="size-4" /> Cancel
+				<Square data-icon="inline-start" /> Cancel
 			</Button>
 		{:else}
-			<Button variant="outline" onclick={rebuild}><RotateCw class="size-4" /> Rebuild</Button>
+			<Button variant="outline" onclick={rebuild}><RotateCw data-icon="inline-start" /> Rebuild</Button>
 			<Button variant="ghost" size="icon" aria-label="Delete build" onclick={() => (deleteOpen = true)}>
-				<Trash2 class="size-4" />
+				<Trash2 />
 			</Button>
 		{/if}
 	</div>

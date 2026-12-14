@@ -87,7 +87,7 @@
 				}}
 			/>
 			<Button variant="outline" disabled={progress !== null} onclick={() => input?.click()}>
-				<Upload class="size-4" /> Upload
+				<Upload data-icon="inline-start" /> Upload
 			</Button>
 		</Card.Action>
 	</Card.Header>
@@ -106,7 +106,7 @@
 			</div>
 		{/if}
 		{#if missing.length}
-			<p class="text-sm text-amber-600 dark:text-amber-400">
+			<p class="text-sm text-warning">
 				No APK yet of version {missing.join(', ')}, which {missing.length === 1 ? 'a profile targets' : 'profiles target'}, and
 				no store offers it: upload it.
 			</p>
@@ -138,7 +138,7 @@
 								removeOpen = true;
 							}}
 						>
-							<Trash2 class="size-4" />
+							<Trash2 />
 						</Button>
 					</div>
 				{/each}
