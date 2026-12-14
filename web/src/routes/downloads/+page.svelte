@@ -119,6 +119,15 @@
 				{/each}
 			</Card.Content>
 		</Card.Root>
+	{:else}
+		<!-- Say so rather than hide it: the cause is in the server log. -->
+		<p class="text-muted-foreground flex items-start gap-2 text-sm">
+			<TriangleAlert class="mt-0.5 size-4 shrink-0" />
+			<span>
+				The F-Droid repository and Obtainium links aren't available right now.
+				{#if data.signedIn}The server log says why.{/if}
+			</span>
+		</p>
 	{/if}
 
 	{#if apps.length === 0}

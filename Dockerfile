@@ -53,7 +53,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     xx-verify "$bin"; \
     cp "$bin" /supermorph
 
-FROM eclipse-temurin:21-jre AS runtime
+# The JDK, not the JRE: signing the F-Droid index uses jdk.security.jarsigner
+# (module jdk.jartool), which the JRE leaves out.
+FROM eclipse-temurin:21-jdk AS runtime
 LABEL org.opencontainers.image.title="SuperMorph" \
       org.opencontainers.image.description="Self-hosted server that patches Android apps with Morphe and serves them to your devices"
 # The base image's "ubuntu" user has UID 1000; the app takes it over.
