@@ -1,3 +1,4 @@
+import type { Purpose as KeyPurpose } from './gen/Purpose.js';
 import type { ApkFileView } from './gen/ApkFileView.js';
 import type { AppUpdate } from './gen/AppUpdate.js';
 import type { AppVersions } from './gen/AppVersions.js';
@@ -53,7 +54,8 @@ const failure = (status: number, statusText: string, data: { error?: string } | 
 /** Body of endpoints that only confirm success. */
 type OkResponse = { ok: boolean };
 
-async function request<T>(fetchFn: Fetch, method: string, path: string, body?: unknown): Promise<T> {
+/** Sends an API request; throws an `ApiError` unless it succeeds. */
+async function send(fetchFn: Fetch, method: string, path: string, body?: unknown): Promise<Response> {
 	const headers: Record<string, string> = {};
 	if (method !== 'GET') headers[CSRF_HEADER] = '1';
 	const isForm = body instanceof FormData;
@@ -64,9 +66,13 @@ async function request<T>(fetchFn: Fetch, method: string, path: string, body?: u
 		credentials: 'same-origin',
 		body: body === undefined ? undefined : isForm ? body : JSON.stringify(body)
 	});
-	const data = await res.json().catch(() => null);
-	if (!res.ok) throw failure(res.status, res.statusText, data);
-	return data as T;
+	if (!res.ok) throw failure(res.status, res.statusText, await res.json().catch(() => null));
+	return res;
+}
+
+async function request<T>(fetchFn: Fetch, method: string, path: string, body?: unknown): Promise<T> {
+	const res = await send(fetchFn, method, path, body);
+	return (await res.json().catch(() => null)) as T;
 }
 
 /** API calls. Pass SvelteKit's `fetch` from `load` functions. */
@@ -124,6 +130,9 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	cancelBuild: (id: number) => request<BuildView>(fetchFn, 'POST', `/builds/${id}/cancel`),
 	deleteBuild: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/builds/${id}`),
 	keystore: () => request<KeystoreStatus>(fetchFn, 'GET', '/keystore'),
+	/** The keystore file (marks it backed up). */
+	keystoreFile: (purpose: KeyPurpose) =>
+		send(fetchFn, 'GET', `/keystore/${purpose}/file`).then((r) => r.blob()),
 	keystoreSecret: (purpose: KeyPurpose) => request<KeystoreSecret>(fetchFn, 'GET', `/keystore/${purpose}/secret`),
 	/** Form fields: `file`, `password`, optionally `alias` and `key_password`. */
 	uploadKeystore: (purpose: KeyPurpose, form: FormData) =>
@@ -137,16 +146,7 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	/** Form fields: `file` and `passphrase`. Only before setup. */
 	restore: (form: FormData) => request<OkResponse>(fetchFn, 'POST', '/setup/restore', form),
 	/** The backup zip, encrypted with `passphrase`. */
-	backup: async (passphrase: string) => {
-		const res = await fetchFn('/api/backup', {
-			method: 'POST',
-			headers: { [CSRF_HEADER]: '1', 'content-type': 'application/json' },
-			credentials: 'same-origin',
-			body: JSON.stringify({ passphrase })
-		});
-		if (!res.ok) throw failure(res.status, res.statusText, await res.json().catch(() => null));
-		return res.blob();
-	},
+	backup: (passphrase: string) => send(fetchFn, 'POST', '/backup', { passphrase }).then((r) => r.blob()),
 
 	settings: () => request<SettingsView>(fetchFn, 'GET', '/settings'),
 	setAutomation: (a: Automation) => request<SettingsView>(fetchFn, 'PUT', '/settings/automation', a),
@@ -196,7 +196,7 @@ export function uploadApk(appId: number, file: File, onProgress: (p: number) => 
 }
 
 /** What a signing key signs: patched APKs, or the F-Droid repo index. */
-export type KeyPurpose = 'apk' | 'fdroid';
+export type { KeyPurpose };
 
 /** Saves `blob` as a download named `name`. */
 export function saveFile(blob: Blob, name: string) {

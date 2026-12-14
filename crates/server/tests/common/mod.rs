@@ -268,6 +268,8 @@ impl PatchTool for FileTool {
         Ok(CheckedKeystore {
             alias: alias.into(),
             certificate_sha256: hex::encode(Sha256::digest(&bytes)),
+            // Fake keystores whose alias starts with "ec" hold an EC key.
+            key_algorithm: if alias.starts_with("ec") { "EC" } else { "RSA" }.into(),
         })
     }
 
@@ -649,8 +651,7 @@ impl TestApp {
         }
     }
 
-    /// Sends a multipart file upload.
-    /// A multipart form: (name, file name if a file, bytes) per field.
+    /// Sends a multipart form: (name, file name if a file, bytes) per field.
     pub async fn form(
         &self,
         method: &str,
@@ -713,6 +714,7 @@ impl TestApp {
         self.raw(req).await
     }
 
+    /// Sends a multipart file upload.
     pub async fn upload(&self, path: &str, filename: &str, bytes: &[u8], cookie: &str) -> Resp {
         let boundary = "XBOUNDARYX";
         let mut body = Vec::new();

@@ -2,16 +2,16 @@
 
 use axum::{
     Json,
+    body::Body,
     extract::{Multipart, State, multipart::MultipartError},
-    http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use ts_rs::TS;
 
-use super::AdminSession;
+use super::{AdminSession, attachment, private};
 use crate::{
     AppState, backup,
     error::{ApiError, ApiResult},
@@ -29,22 +29,15 @@ pub async fn export(
     State(state): State<AppState>,
     Json(body): Json<BackupRequest>,
 ) -> ApiResult<Response> {
-    let bytes = backup::export(&state, &body.passphrase).await?;
+    let (file, size) = backup::export(&state, &body.passphrase).await?;
     let date = time::OffsetDateTime::now_utc().date();
-    let disposition = format!("attachment; filename=\"supermorph-backup-{date}.zip\"");
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static("application/zip")),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_str(&disposition).map_err(anyhow::Error::from)?,
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-        ],
-        bytes,
-    )
-        .into_response())
+    let stream = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
+    Ok(private(attachment(
+        "application/zip",
+        &format!("supermorph-backup-{date}.zip"),
+        Some(size),
+        Body::from_stream(stream),
+    )?))
 }
 
 /// Restores a backup before setup: form fields `file` and `passphrase`.

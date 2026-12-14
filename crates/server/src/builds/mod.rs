@@ -453,7 +453,24 @@ pub async fn log(state: &AppState, id: i64) -> Result<Vec<String>> {
 }
 
 /// A build's id and the keys of its artifact, log and icon.
-pub(crate) type BuildFiles = (i64, Option<String>, Option<String>, Option<String>);
+#[derive(FromRow)]
+pub(crate) struct BuildFiles {
+    pub id: i64,
+    artifact_key: Option<String>,
+    log_key: Option<String>,
+    icon_key: Option<String>,
+}
+
+impl BuildFiles {
+    /// The stored files of `builds`.
+    pub(crate) fn keys(builds: Vec<BuildFiles>) -> Vec<String> {
+        builds
+            .into_iter()
+            .flat_map(|b| [b.artifact_key, b.log_key, b.icon_key])
+            .flatten()
+            .collect()
+    }
+}
 
 /// The builds of profiles about to be deleted: read before the delete,
 /// cleaned up with [`ProfileBuilds::remove`] after it.
@@ -472,8 +489,8 @@ impl ProfileBuilds {
         .fetch_all(db)
         .await?;
         Ok(Self {
-            ids: rows.iter().map(|r| r.0).collect(),
-            keys: rows.into_iter().flat_map(|(_, a, l, i)| [a, l, i]).flatten().collect(),
+            ids: rows.iter().map(|r| r.id).collect(),
+            keys: BuildFiles::keys(rows),
         })
     }
 
@@ -516,7 +533,8 @@ pub async fn downloads(db: &SqlitePool) -> Result<Vec<Download>> {
         "SELECT b.id AS build_id, a.name AS app_name, a.package_name, a.icon_color, p.name AS profile_name,
                 b.app_version, b.artifact_name AS file_name, b.sha256, b.size, b.finished_at AS built_at
          FROM build b JOIN profile p ON p.id = b.profile_id JOIN app a ON a.id = p.app_id
-         WHERE p.enabled = 1 AND b.id = (SELECT MAX(id) FROM build WHERE profile_id = p.id AND status = ?)
+         WHERE p.enabled = 1
+           AND b.id = (SELECT MAX(id) FROM build WHERE profile_id = p.id AND status = ? AND artifact_key IS NOT NULL)
          ORDER BY a.name COLLATE NOCASE, p.name COLLATE NOCASE",
     )
     .bind(BuildStatus::Succeeded)

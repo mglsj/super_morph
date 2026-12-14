@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use ts_rs::TS;
 
@@ -18,7 +18,9 @@ use crate::{
 const ALIAS: &str = "SuperMorph";
 
 /// What a key signs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum Purpose {
     Apk,
     Fdroid,
@@ -33,7 +35,16 @@ impl Purpose {
     }
 
     fn storage_key(self) -> String {
-        format!("keystores/{}.keystore", self.as_str())
+        format!("keystores/{self}.keystore")
+    }
+
+    /// Where an uploaded keystore is kept: named by its certificate, so a
+    /// replacement never overwrites the file in use.
+    fn uploaded_key(self, certificate_sha256: &str) -> String {
+        format!(
+            "keystores/{self}-{}.keystore",
+            &certificate_sha256[..12.min(certificate_sha256.len())]
+        )
     }
 }
 
@@ -135,18 +146,6 @@ impl std::fmt::Display for Purpose {
     }
 }
 
-impl std::str::FromStr for Purpose {
-    type Err = ApiError;
-
-    fn from_str(s: &str) -> Result<Self, ApiError> {
-        match s {
-            "apk" => Ok(Purpose::Apk),
-            "fdroid" => Ok(Purpose::Fdroid),
-            _ => Err(ApiError::NotFound),
-        }
-    }
-}
-
 /// Largest keystore accepted.
 pub const MAX_KEYSTORE_BYTES: usize = 1024 * 1024;
 
@@ -172,7 +171,7 @@ pub async fn replace(state: &AppState, purpose: Purpose, upload: Upload) -> ApiR
     if upload.password.is_empty() {
         return Err(ApiError::BadRequest("enter the keystore's password".into()));
     }
-    let dir = tempfile::tempdir().map_err(anyhow::Error::from)?;
+    let dir = tempfile::tempdir_in(state.config.tmp_dir()).map_err(anyhow::Error::from)?;
     let path = dir.path().join("upload.keystore");
     tokio::fs::write(&path, &upload.bytes)
         .await
@@ -189,17 +188,20 @@ pub async fn replace(state: &AppState, purpose: Purpose, upload: Upload) -> ApiR
         })
         .await
         .map_err(|e| ApiError::BadRequest(format!("{e:#}")))?;
+    // F-Droid clients check the index's JAR signature as SHA256withRSA.
+    if purpose == Purpose::Fdroid && checked.key_algorithm != "RSA" {
+        return Err(ApiError::BadRequest(format!(
+            "the repo key must be an RSA key (this one is {})",
+            checked.key_algorithm
+        )));
+    }
 
     let _creating = CREATING.lock().await;
     let old: Option<String> = sqlx::query_scalar("SELECT file_key FROM keystore WHERE purpose = ?")
         .bind(purpose.as_str())
         .fetch_optional(&state.db)
         .await?;
-    let key = format!(
-        "keystores/{}-{}.keystore",
-        purpose.as_str(),
-        &checked.certificate_sha256[..12.min(checked.certificate_sha256.len())]
-    );
+    let key = purpose.uploaded_key(&checked.certificate_sha256);
     state.storage.put_file(&key, &path).await?;
     // Uploaded, so the admin has a copy: counts as backed up.
     sqlx::query(

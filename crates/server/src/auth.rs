@@ -108,6 +108,7 @@ async fn write_admin<'e>(
 
 /// Creates the admin if none exists. Returns `false` when one already
 /// exists (nothing is changed). Credentials must already be validated.
+/// Hold `AppState::setup_lock` around it while a backup could be restored.
 pub async fn create_admin(db: &SqlitePool, username: &str, password: &str) -> anyhow::Result<bool> {
     let hash = hash_password(password).await?;
     Ok(write_admin(db, username, &hash, false).await?)

@@ -80,6 +80,8 @@ pub struct NewKeystore {
 pub struct CheckedKeystore {
     pub alias: String,
     pub certificate_sha256: String,
+    /// `RSA`, `EC` or `DSA`.
+    pub key_algorithm: String,
 }
 
 /// The keystore a build signs with.
@@ -288,13 +290,7 @@ impl DesktopJar {
     /// Downloads a release (unless installed) and makes it the active jar.
     /// Call with `lock` held.
     async fn install(&self, (version, asset): &(String, crate::github::Asset)) -> anyhow::Result<(PathBuf, String)> {
-        let installed: Option<String> =
-            sqlx::query_scalar("SELECT path FROM tool_version WHERE kind = ? AND version = ?")
-                .bind(DESKTOP_KIND)
-                .bind(version)
-                .fetch_optional(&self.db)
-                .await?;
-        let dest = match installed.map(PathBuf::from).filter(|p| p.is_file()) {
+        let dest = match self.installed(version).await? {
             Some(p) => p,
             None => {
                 tokio::fs::create_dir_all(&self.tools_dir).await?;
@@ -372,9 +368,24 @@ impl DesktopJar {
         })
     }
 
+    /// The jar of an installed version, if its file is still there.
+    async fn installed(&self, version: &str) -> anyhow::Result<Option<PathBuf>> {
+        let path: Option<String> = sqlx::query_scalar("SELECT path FROM tool_version WHERE kind = ? AND version = ?")
+            .bind(DESKTOP_KIND)
+            .bind(version)
+            .fetch_optional(&self.db)
+            .await?;
+        Ok(path.map(PathBuf::from).filter(|p| p.is_file()))
+    }
+
+    fn ensure_changeable(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.override_path.is_none(), "MORPHE_DESKTOP_JAR fixes the jar");
+        Ok(())
+    }
+
     /// Installs the latest stable release and makes it active.
     pub async fn update(&self) -> anyhow::Result<String> {
-        anyhow::ensure!(self.override_path.is_none(), "MORPHE_DESKTOP_JAR fixes the jar");
+        self.ensure_changeable()?;
         let _guard = self.lock.lock().await;
         let release = self.latest_release().await?;
         Ok(self.install(&release).await?.1)
@@ -383,14 +394,9 @@ impl DesktopJar {
     /// Makes an installed version active (a rollback, or back again).
     /// Returns false when it isn't installed.
     pub async fn activate(&self, version: &str) -> anyhow::Result<bool> {
-        anyhow::ensure!(self.override_path.is_none(), "MORPHE_DESKTOP_JAR fixes the jar");
+        self.ensure_changeable()?;
         let _guard = self.lock.lock().await;
-        let path: Option<String> = sqlx::query_scalar("SELECT path FROM tool_version WHERE kind = ? AND version = ?")
-            .bind(DESKTOP_KIND)
-            .bind(version)
-            .fetch_optional(&self.db)
-            .await?;
-        if !path.is_some_and(|p| Path::new(&p).is_file()) {
+        if self.installed(version).await?.is_none() {
             return Ok(false);
         }
         let mut tx = self.db.begin().await?;

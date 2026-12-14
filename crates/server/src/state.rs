@@ -35,6 +35,9 @@ pub struct AppState {
     pub services: Services,
     /// Serialises source refreshes so two can't fetch the same bundle.
     pub sources_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serialises making the first admin: by the setup page, or by
+    /// restoring a backup (which brings its own).
+    pub setup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Parsed bundle metadata by the bundle file's SHA-256.
     pub bundle_cache: Arc<Mutex<HashMap<String, Arc<BundleMetadata>>>>,
     pub builds: Arc<crate::builds::Builds>,
@@ -107,6 +110,7 @@ impl AppState {
             services,
             sources_lock: Default::default(),
             bundle_cache: Default::default(),
+            setup_lock: Default::default(),
             builds: Default::default(),
             checks: Default::default(),
             repo: Default::default(),

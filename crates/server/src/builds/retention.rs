@@ -37,14 +37,13 @@ pub async fn prune(state: &AppState) -> anyhow::Result<Pruned> {
     .fetch_all(&state.db)
     .await?;
     let builds = old.len();
-    for (id, ..) in &old {
+    for b in &old {
         sqlx::query("DELETE FROM build WHERE id = ?")
-            .bind(id)
+            .bind(b.id)
             .execute(&state.db)
             .await?;
     }
-    let keys: Vec<String> = old.into_iter().flat_map(|(_, a, l, i)| [a, l, i]).flatten().collect();
-    delete_files(state, keys).await;
+    delete_files(state, BuildFiles::keys(old)).await;
 
     let apks: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, file_key FROM apk_file f

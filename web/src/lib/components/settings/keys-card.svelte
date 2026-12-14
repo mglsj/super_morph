@@ -6,7 +6,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
-	import { api, type KeyPurpose } from '#lib/api/client.js';
+	import { api, saveFile, type KeyPurpose } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
 	import { timeAgo } from '#lib/format.js';
 	import type { KeystoreStatus } from '#lib/api/gen/KeystoreStatus.js';
@@ -53,10 +53,12 @@
 		if (s) secrets[purpose] = s;
 	}
 
-	function download(purpose: KeyPurpose) {
-		window.location.href = `/api/keystore/${purpose}/file`;
-		// Marked backed up by the download.
-		setTimeout(refresh, 1500);
+	async function download(purpose: KeyPurpose) {
+		const blob = await withToast(() => api().keystoreFile(purpose));
+		if (!blob) return;
+		saveFile(blob, `supermorph-${purpose}.keystore`);
+		// The download marked it backed up.
+		await refresh();
 	}
 
 	function openReplace(k: (typeof keys)[number]) {

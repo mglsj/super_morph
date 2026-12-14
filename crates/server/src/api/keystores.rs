@@ -2,14 +2,14 @@
 
 use axum::{
     Json,
+    body::Body,
     extract::{Multipart, Path, State, multipart::MultipartError},
-    http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::AdminSession;
+use super::{AdminSession, attachment, private};
 use crate::{
     AppState,
     error::{ApiError, ApiResult},
@@ -33,35 +33,25 @@ pub async fn status(_: AdminSession, State(state): State<AppState>) -> ApiResult
 }
 
 /// The keystore file, to keep somewhere safe (marks it backed up).
-pub async fn file(_: AdminSession, State(state): State<AppState>, Path(purpose): Path<String>) -> ApiResult<Response> {
-    let purpose: Purpose = purpose.parse()?;
+pub async fn file(_: AdminSession, State(state): State<AppState>, Path(purpose): Path<Purpose>) -> ApiResult<Response> {
     let bytes = signing::export_file(&state, purpose).await?;
-    let disposition = format!("attachment; filename=\"supermorph-{purpose}.keystore\"");
-    Ok((
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            ),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_str(&disposition).map_err(anyhow::Error::from)?,
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-        ],
-        bytes,
-    )
-        .into_response())
+    let size = bytes.len() as u64;
+    let name = format!("supermorph-{purpose}.keystore");
+    Ok(private(attachment(
+        "application/octet-stream",
+        &name,
+        Some(size),
+        Body::from(bytes),
+    )?))
 }
 
 /// The alias and passwords that open the exported file.
 pub async fn secret(
     _: AdminSession,
     State(state): State<AppState>,
-    Path(purpose): Path<String>,
+    Path(purpose): Path<Purpose>,
 ) -> ApiResult<Json<KeystoreSecret>> {
-    Ok(Json(signing::secret(&state, purpose.parse()?).await?))
+    Ok(Json(signing::secret(&state, purpose).await?))
 }
 
 /// Replaces the key with an uploaded keystore: form fields `file`,
@@ -69,10 +59,9 @@ pub async fn secret(
 pub async fn upload(
     _: AdminSession,
     State(state): State<AppState>,
-    Path(purpose): Path<String>,
+    Path(purpose): Path<Purpose>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<KeystoreView>> {
-    let purpose: Purpose = purpose.parse()?;
     let bad = |e: MultipartError| ApiError::BadRequest(e.body_text());
     let mut upload = Upload {
         bytes: Vec::new(),

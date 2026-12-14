@@ -44,6 +44,7 @@ pub async fn setup(
 ) -> ApiResult<(CookieJar, Json<Me>)> {
     let username =
         auth::validate_credentials(&body.username, &body.password).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let _setup = state.setup_lock.lock().await;
     if !auth::create_admin(&state.db, &username, &body.password).await? {
         return Err(ApiError::Conflict("setup has already been completed"));
     }

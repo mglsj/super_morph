@@ -4,9 +4,8 @@ use axum::{
     Json,
     body::Body,
     extract::{Multipart, Path, Query, State, multipart::MultipartError},
-    http::{HeaderValue, StatusCode, header},
     response::{
-        IntoResponse, Response,
+        Response,
         sse::{Event as SseEvent, KeepAlive, Sse},
     },
 };
@@ -166,19 +165,10 @@ pub async fn artifact(_: AdminSession, State(state): State<AppState>, Path(id): 
 
 pub(crate) async fn serve_apk(state: &AppState, Artifact { key, name }: Artifact) -> ApiResult<Response> {
     let (size, stream) = state.storage.get_stream(&key).await?;
-    let disposition =
-        HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).map_err(|e| ApiError::Internal(e.into()))?;
-    Ok((
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/vnd.android.package-archive"),
-            ),
-            (header::CONTENT_LENGTH, HeaderValue::from(size)),
-            (header::CONTENT_DISPOSITION, disposition),
-        ],
+    super::attachment(
+        "application/vnd.android.package-archive",
+        &name,
+        Some(size),
         Body::from_stream(stream),
     )
-        .into_response())
 }

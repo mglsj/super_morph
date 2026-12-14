@@ -32,9 +32,9 @@ import javax.imageio.ImageIO;
 
 /**
  * The app's launcher icon, for the F-Droid repo: the densest PNG or WebP its
- * manifest's icon resource has, copied as is; else, for an adaptive icon
- * whose layers are PNGs or colours, the layers drawn into one PNG (the
- * visible middle, rounded). Vector-only icons give none.
+ * manifest's icon resource has, copied as is; else the icon drawn into a
+ * PNG: an adaptive icon's layers (PNGs, colours or vector drawables; the
+ * visible middle, rounded), or a vector drawable. WebP layers give none.
  */
 final class Icons {
     /** android:drawable */
@@ -70,7 +70,7 @@ final class Icons {
                 }
                 return file;
             }
-            BufferedImage drawn = icons.adaptive(id);
+            BufferedImage drawn = icons.drawn(id);
             if (drawn == null) return null;
             String file = name + ".png";
             ImageIO.write(drawn, "png", new File(dir, file));
@@ -128,16 +128,26 @@ final class Icons {
         return best;
     }
 
-    /** An adaptive icon's background and foreground drawn together, or null. */
-    private BufferedImage adaptive(int id) throws Exception {
-        Value xml = densest(id, false);
-        if (xml == null || !xml.path.toLowerCase().endsWith(".xml")) return null;
+    /** Size of a drawn icon with no bitmap to go by (108dp at xxxhdpi). */
+    private static final int DRAWN_SIZE = 432;
+
+    /** The root element of an XML file in the APK. */
+    private ResXmlElement xml(String path) throws Exception {
         ResXmlDocument doc = new ResXmlDocument();
-        try (InputStream is = zip.getInputStream(zip.getEntry(xml.path))) {
+        try (InputStream is = zip.getInputStream(zip.getEntry(path))) {
             doc.readBytes(is);
         }
-        ResXmlElement root = doc.getDocumentElement();
-        if (root == null || !"adaptive-icon".equals(root.getName())) return null;
+        return doc.getDocumentElement();
+    }
+
+    /** The icon drawn from its XML: an adaptive icon or a vector; else null. */
+    private BufferedImage drawn(int id) throws Exception {
+        Value xml = densest(id, false);
+        if (xml == null || !xml.path.toLowerCase().endsWith(".xml")) return null;
+        ResXmlElement root = xml(xml.path);
+        if (root == null) return null;
+        if ("vector".equals(root.getName())) return Vectors.draw(root, DRAWN_SIZE / 108 * 72, this::paint);
+        if (!"adaptive-icon".equals(root.getName())) return null;
         Object background = null, foreground = null;
         for (ResXmlElement child : (Iterable<ResXmlElement>) root::getElements) {
             if (!"background".equals(child.getName()) && !"foreground".equals(child.getName())) continue;
@@ -147,9 +157,11 @@ final class Icons {
             else foreground = layer;
         }
         if (foreground == null) return null;
-        int size = 432;
+        int size = DRAWN_SIZE;
         if (foreground instanceof BufferedImage f) size = f.getWidth();
         else if (background instanceof BufferedImage b) size = b.getWidth();
+        if (background instanceof ResXmlElement v) background = Vectors.draw(v, size, this::paint);
+        if (foreground instanceof ResXmlElement v) foreground = Vectors.draw(v, size, this::paint);
 
         BufferedImage full = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = full.createGraphics();
@@ -175,7 +187,10 @@ final class Icons {
         return icon;
     }
 
-    /** A layer's drawable: a colour or a decoded PNG; null when it is neither (a vector, WebP). */
+    /**
+     * A layer's drawable: a colour, a decoded PNG, or a {@code <vector>}
+     * element to draw; null for anything else (WebP, shapes, insets).
+     */
     private Object layer(ResXmlElement element) throws Exception {
         ResXmlAttribute attr = element.searchAttributeByResourceId(DRAWABLE_ATTR);
         if (attr == null) return null;
@@ -188,9 +203,49 @@ final class Icons {
             if (v.path != null && v.path.toLowerCase().endsWith(".png") && !v.path.toLowerCase().endsWith(".9.png")
                     && (best == null || v.density > best.density)) best = v;
         }
-        if (best == null) return null;
-        try (InputStream is = zip.getInputStream(zip.getEntry(best.path))) {
-            return ImageIO.read(is);
+        if (best != null) {
+            try (InputStream is = zip.getInputStream(zip.getEntry(best.path))) {
+                return ImageIO.read(is);
+            }
         }
+        Value xml = densest(attr.getData(), false);
+        if (xml == null || !xml.path.toLowerCase().endsWith(".xml")) return null;
+        ResXmlElement root = xml(xml.path);
+        if (root == null) return null;
+        if ("vector".equals(root.getName())) return root;
+        // A colour drawable: <color android:color="…"/>.
+        if ("color".equals(root.getName()) && paint(root.searchAttributeByName("color")) instanceof Color c) return c;
+        return null;
+    }
+
+    /**
+     * What a colour attribute of a vector refers to: a {@link Color}, a
+     * {@code <gradient>} element, or null.
+     */
+    private Object paint(ResXmlAttribute attr) {
+        if (attr == null) return null;
+        if (isColor(attr.getDataType())) return new Color(attr.getData(), true);
+        if (attr.getDataType() != DataType.REFERENCE) return null;
+        try {
+            List<Value> values = values(attr.getData());
+            for (Value v : values) if (v.color != null) return new Color(v.color, true);
+            Value xml = densest(attr.getData(), false);
+            if (xml == null || !xml.path.toLowerCase().endsWith(".xml")) return null;
+            ResXmlElement root = xml(xml.path);
+            if (root == null) return null;
+            if ("gradient".equals(root.getName())) return root;
+            // A colour state list: its default (last) colour.
+            if ("selector".equals(root.getName())) {
+                Object last = null;
+                for (ResXmlElement item : (Iterable<ResXmlElement>) root::getElements) {
+                    Object c = paint(item.searchAttributeByName("color"));
+                    if (c != null) last = c;
+                }
+                return last;
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
     }
 }

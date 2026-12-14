@@ -151,7 +151,7 @@ final class Publish {
         return root;
     }
 
-/** A key in a keystore, and the passwords that open them. */
+    /** A key in a keystore, and the passwords that open them. */
     record Keys(File keystore, String alias, String password, String keyPassword) {
         /** From the environment: SUPERMORPH_KEYSTORE_PASSWORD, and SUPERMORPH_KEY_PASSWORD when the key's differs. */
         static Keys fromEnv(File keystore, String alias) {
@@ -191,19 +191,20 @@ final class Publish {
      * Checks a keystore can sign: opens it, finds the key ({@code alias},
      * or its only key when null), and signs and verifies a test message.
      */
-    static Map<String, Object> checkKeystore(File keystore, String alias, String password, String keyPassword) throws Exception {
-        KeyStore ks = new Keys(keystore, "", password, keyPassword).load();
+    static Map<String, Object> checkKeystore(Keys keys) throws Exception {
+        KeyStore ks = keys.load();
+        String alias = keys.alias().equals("-") ? null : keys.alias();
         if (alias == null) {
-            List<String> keys = new ArrayList<>();
-            for (String a : Collections.list(ks.aliases())) if (ks.isKeyEntry(a)) keys.add(a);
-            if (keys.size() != 1) {
-                throw new IllegalArgumentException("the keystore has " + keys.size() + " keys (" + String.join(", ", keys) + "); name the alias");
+            List<String> found = new ArrayList<>();
+            for (String a : Collections.list(ks.aliases())) if (ks.isKeyEntry(a)) found.add(a);
+            if (found.size() != 1) {
+                throw new IllegalArgumentException("the keystore has " + found.size() + " keys (" + String.join(", ", found) + "); name the alias");
             }
-            alias = keys.get(0);
+            alias = found.get(0);
         } else if (!ks.isKeyEntry(alias)) {
             throw new IllegalArgumentException("the keystore has no key named " + alias);
         }
-        ApkSigner.PrivateKeyCertificatePair pair = new Keys(keystore, alias, password, keyPassword).pair(ks);
+        ApkSigner.PrivateKeyCertificatePair pair = new Keys(keys.keystore(), alias, keys.password(), keys.keyPassword()).pair(ks);
         PrivateKey key = pair.getPrivateKey();
         X509Certificate cert = pair.getCertificate();
         String algorithm = switch (key.getAlgorithm()) {
@@ -224,6 +225,7 @@ final class Publish {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("schema", Main.SCHEMA);
         root.put("alias", alias);
+        root.put("keyAlgorithm", key.getAlgorithm());
         root.put("certificateSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())));
         root.put("subject", cert.getSubjectX500Principal().getName());
         root.put("notAfter", cert.getNotAfter().getTime() / 1000);

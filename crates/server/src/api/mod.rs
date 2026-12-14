@@ -13,10 +13,11 @@ pub mod tools;
 
 use axum::{
     Router,
+    body::Body,
     extract::{DefaultBodyLimit, FromRequestParts, Request},
-    http::{Method, request::Parts},
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use axum_extra::extract::CookieJar;
@@ -27,6 +28,40 @@ use crate::{
     error::ApiError,
     option_files,
 };
+
+/// A file download named `name`.
+pub(crate) fn attachment(
+    content_type: &'static str,
+    name: &str,
+    size: Option<u64>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let disposition =
+        HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).map_err(|e| ApiError::Internal(e.into()))?;
+    let mut response = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        body,
+    )
+        .into_response();
+    if let Some(size) = size {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    }
+    Ok(response)
+}
+
+/// Keeps a response holding secrets out of caches.
+pub(crate) fn private(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
 
 /// Header every non-GET API request must carry. Browsers can't add custom
 /// headers to cross-site requests without a CORS preflight, which we never

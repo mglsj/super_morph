@@ -40,8 +40,13 @@ struct Manifest {
     server_version: String,
 }
 
-/// Serializes restores.
-static RESTORING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Most a backup may unpack to: they hold no APKs, so this is plenty, and
+/// it stops a small zip from filling the disk before setup.
+const MAX_UNPACKED_BYTES: u64 = 4 << 30;
+
+/// The stored files a database refers to: what a backup carries.
+const FILE_KEYS: &str =
+    "SELECT file_key FROM keystore UNION SELECT file_key FROM option_file UNION SELECT file_key FROM bundle";
 
 fn check_passphrase(p: &str) -> ApiResult<()> {
     if p.chars().count() < 8 {
@@ -62,8 +67,9 @@ async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .await?)
 }
 
-/// Makes a backup, encrypted with `passphrase`. Marks the keystores backed up.
-pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<Vec<u8>> {
+/// Makes a backup, encrypted with `passphrase`: an unnamed temporary file
+/// (gone when closed) and its size. Marks the keystores in it backed up.
+pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<(std::fs::File, u64)> {
     check_passphrase(passphrase)?;
     let dir = tempfile::tempdir_in(state.config.tmp_dir()).context("making a temporary directory")?;
     let db_path = dir.path().join(DB_ENTRY);
@@ -74,13 +80,7 @@ pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<Vec<u8>> {
     let copy = open(&db_path).await?;
     sqlx::query("DELETE FROM session").execute(&copy).await?;
     secrets::decrypt_stored(&copy, &state.secrets).await?;
-    let keys: Vec<String> = sqlx::query_scalar(
-        "SELECT file_key FROM keystore UNION SELECT file_key FROM option_file UNION SELECT file_key FROM bundle",
-    )
-    .fetch_all(&copy)
-    .await?;
-    copy.close().await;
-
+    let keys: Vec<String> = sqlx::query_scalar(FILE_KEYS).fetch_all(&copy).await?;
     let mut files = Vec::new();
     for (i, key) in keys.into_iter().enumerate() {
         let path = dir.path().join(format!("file{i}"));
@@ -90,23 +90,34 @@ pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<Vec<u8>> {
             Err(e) => tracing::warn!(error = ?e, key, "left a missing file out of the backup"),
         }
     }
+    let included = serde_json::to_string(&files.iter().map(|(k, _)| k).collect::<Vec<_>>()).context("listing files")?;
+    // The keystores in it are backed up, here and on a server it restores to.
+    const MARK: &str =
+        "UPDATE keystore SET backed_up_at = unixepoch() WHERE file_key IN (SELECT value FROM json_each(?))";
+    sqlx::query(MARK).bind(&included).execute(&copy).await?;
+    copy.close().await;
     let manifest = Manifest {
         format: FORMAT,
         created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
         server_version: env!("CARGO_PKG_VERSION").into(),
     };
+    let out = tempfile::tempfile_in(state.config.tmp_dir()).context("making the backup file")?;
     let passphrase = passphrase.to_string();
-    let bytes = tokio::task::spawn_blocking(move || write_zip(&manifest, &db_path, &files, &passphrase))
+    let backup = tokio::task::spawn_blocking(move || write_zip(out, &manifest, &db_path, &files, &passphrase))
         .await
         .context("writing the backup")??;
-    sqlx::query("UPDATE keystore SET backed_up_at = unixepoch()")
-        .execute(&state.db)
-        .await?;
-    Ok(bytes)
+    sqlx::query(MARK).bind(&included).execute(&state.db).await?;
+    Ok(backup)
 }
 
-fn write_zip(manifest: &Manifest, db: &Path, files: &[(String, PathBuf)], passphrase: &str) -> anyhow::Result<Vec<u8>> {
-    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+fn write_zip(
+    out: std::fs::File,
+    manifest: &Manifest,
+    db: &Path,
+    files: &[(String, PathBuf)],
+    passphrase: &str,
+) -> anyhow::Result<(std::fs::File, u64)> {
+    let mut zip = ZipWriter::new(out);
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .large_file(true)
@@ -119,7 +130,10 @@ fn write_zip(manifest: &Manifest, db: &Path, files: &[(String, PathBuf)], passph
         zip.start_file(format!("{FILES}{key}"), options)?;
         std::io::copy(&mut std::fs::File::open(path)?, &mut zip)?;
     }
-    Ok(zip.finish()?.into_inner())
+    let mut out = zip.finish()?;
+    let size = out.seek(std::io::SeekFrom::End(0))?;
+    out.rewind()?;
+    Ok((out, size))
 }
 
 /// What the zip held, unpacked into a directory.
@@ -149,8 +163,9 @@ fn unpack(zip: &Path, passphrase: &str, dir: &Path) -> ApiResult<Unpacked> {
             manifest.format
         )));
     }
+    let mut budget = MAX_UNPACKED_BYTES;
     let db = dir.join(DB_ENTRY);
-    extract(&mut archive, DB_ENTRY, passphrase, &db)?;
+    extract(&mut archive, DB_ENTRY, passphrase, &db, &mut budget)?;
     let names: Vec<String> = archive
         .file_names()
         .filter_map(|n| n.ok().map(|n| n.into_owned()))
@@ -163,26 +178,37 @@ fn unpack(zip: &Path, passphrase: &str, dir: &Path) -> ApiResult<Unpacked> {
             return Err(not_backup());
         }
         let path = dir.join(format!("file{i}"));
-        extract(&mut archive, &name, passphrase, &path)?;
+        extract(&mut archive, &name, passphrase, &path, &mut budget)?;
         files.push((key.to_string(), path));
     }
     Ok(Unpacked { db, files })
 }
 
-fn extract<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str, passphrase: &str, dest: &Path) -> ApiResult<()> {
-    let mut entry = archive
+/// Unpacks one entry, taking its size from `budget`.
+fn extract<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    passphrase: &str,
+    dest: &Path,
+    budget: &mut u64,
+) -> ApiResult<()> {
+    let entry = archive
         .by_name_decrypt(name, passphrase.as_bytes())
         .map_err(|e| ApiError::BadRequest(format!("the backup is damaged ({name}: {e})")))?;
     let mut out = std::fs::File::create(dest).context("unpacking the backup")?;
-    std::io::copy(&mut entry, &mut out)
+    let copied = std::io::copy(&mut entry.take(*budget + 1), &mut out)
         .map_err(|e| ApiError::BadRequest(format!("the backup is damaged ({name}: {e})")))?;
+    if copied > *budget {
+        return Err(ApiError::BadRequest("the backup unpacks to too much data".into()));
+    }
+    *budget -= copied;
     Ok(())
 }
 
 /// Replaces everything with the backup in the zip at `zip`. Only before
 /// setup: the backup brings its own admin.
 pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResult<()> {
-    let _restoring = RESTORING.lock().await;
+    let _setup = state.setup_lock.lock().await;
     if auth::admin_exists(&state.db).await? {
         return Err(ApiError::Conflict("a backup can only be restored before setup"));
     }
@@ -199,17 +225,44 @@ pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResul
             "the backup's database can't be used (made by a newer SuperMorph?): {e}"
         ))
     })?;
-    if auth::admin_exists(&copy).await? {
-        secrets::encrypt_stored(&copy, &state.secrets).await?;
-    } else {
+    if !auth::admin_exists(&copy).await? {
         return Err(ApiError::BadRequest("the backup has no admin account".into()));
     }
+    secrets::encrypt_stored(&copy, &state.secrets).await?;
+    // Only the files its database refers to: a backup can't write anywhere else in storage.
+    let wanted: std::collections::HashSet<String> = sqlx::query_scalar(FILE_KEYS)
+        .fetch_all(&copy)
+        .await?
+        .into_iter()
+        .collect();
     copy.close().await;
-
-    for (key, path) in &unpacked.files {
-        state.storage.put_file(key, path).await?;
+    if let Some((key, _)) = unpacked.files.iter().find(|(key, _)| !wanted.contains(key)) {
+        return Err(ApiError::BadRequest(format!(
+            "the backup holds an unexpected file ({key})"
+        )));
     }
-    copy_tables(&state.db, &unpacked.db).await?;
+
+    let mut stored = Vec::new();
+    let mut result = Ok(());
+    for (key, path) in &unpacked.files {
+        if let Err(e) = state.storage.put_file(key, path).await {
+            result = Err(e);
+            break;
+        }
+        stored.push(key);
+    }
+    if result.is_ok() {
+        result = copy_tables(&state.db, &unpacked.db).await;
+    }
+    if let Err(e) = result {
+        // Leave storage as it was: the database still refers to none of these.
+        for key in stored {
+            if let Err(e) = state.storage.delete(key).await {
+                tracing::warn!(error = ?e, key, "could not remove a file of a failed restore");
+            }
+        }
+        return Err(e.into());
+    }
     tidy_after_restore(state).await?;
     repo::forget(state).await;
     state.bundle_cache.lock().unwrap().clear();

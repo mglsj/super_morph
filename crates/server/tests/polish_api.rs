@@ -257,7 +257,7 @@ async fn a_keystore_can_be_uploaded_and_exported() {
     );
     assert_eq!(
         t.call("GET", "/api/keystore/nope/secret", None, Some(c)).await.status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     let (status, ..) = t.get_raw("/api/keystore/apk/file").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "admin only");
@@ -268,6 +268,19 @@ async fn a_new_repo_key_changes_the_fingerprint() {
     let (t, c, _, profile) = ready().await;
     build(&t, &c, profile).await;
     let before = t.call("GET", "/api/public/repo", None, None).await.body["fingerprint"].clone();
+    let r = t
+        .form(
+            "PUT",
+            "/api/keystore/fdroid",
+            &[
+                ("file", Some("ec.p12"), b"keystore:ec-key:pw"),
+                ("password", None, b"pw"),
+            ],
+            Some(&c),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "index signatures need RSA");
+    assert!(r.body["error"].as_str().unwrap().contains("RSA"), "{:?}", r.body);
     let key = b"keystore:repo:pw".as_slice();
     let r = t
         .form(
@@ -351,6 +364,11 @@ async fn a_backup_restores_on_a_new_server() {
 
     let k = n.call("GET", "/api/keystore", None, Some(&nc)).await;
     assert_eq!(k.body["apk"]["certificate_sha256"], cert);
+    assert!(
+        k.body["apk"]["backed_up_at"].is_i64(),
+        "it came from a backup: {:?}",
+        k.body
+    );
     let account = supermorph::settings::play_account(&n.state.db, &n.state.secrets)
         .await
         .unwrap()
@@ -358,6 +376,8 @@ async fn a_backup_restores_on_a_new_server() {
     assert_eq!(account.aas_token, "aas-token", "sealed with the new server's key");
 
     // History stays (without files); a new build continues the version codes.
+    let downloads = n.call("GET", "/api/public/downloads", None, None).await;
+    assert_eq!(downloads.body, json!([]), "no links to files the backup didn't bring");
     let builds = n.call("GET", "/api/builds", None, Some(&nc)).await;
     assert_eq!(builds.body[0]["id"], first["id"]);
     let apps = n.call("GET", "/api/apps", None, Some(&nc)).await;

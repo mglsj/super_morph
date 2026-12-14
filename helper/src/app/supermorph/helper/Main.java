@@ -99,8 +99,7 @@ public final class Main {
             } else if (args[0].equals("sign-jar")) {
                 result = Publish.signJar(file, args[2], new File(args[3]), Publish.Keys.fromEnv(new File(args[4]), args[5]));
             } else if (args[0].equals("check-keystore")) {
-                Publish.Keys keys = Publish.Keys.fromEnv(file, args[2]);
-                result = Publish.checkKeystore(file, args[2].equals("-") ? null : args[2], keys.password(), keys.keyPassword());
+                result = Publish.checkKeystore(Publish.Keys.fromEnv(file, args[2]));
             } else {
                 if (!file.isFile()) throw new IllegalArgumentException("not a file: " + file);
                 result = args[0].equals("dump") ? dump(file) : inspect(file);

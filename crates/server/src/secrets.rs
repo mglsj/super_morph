@@ -35,33 +35,44 @@ impl Secrets {
     /// From `secret_key` (any text), else the key file in `data_dir`,
     /// written with a random key if there is none.
     pub fn load(secret_key: Option<&str>, data_dir: &Path) -> anyhow::Result<Self> {
-        let text = match secret_key {
-            Some(k) => k.to_string(),
-            None => {
-                let path = data_dir.join(KEY_FILE);
-                match std::fs::read_to_string(&path) {
-                    Ok(t) => t,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        let mut bytes = [0u8; 32];
-                        rand::fill(&mut bytes);
-                        let t = hex::encode(bytes);
-                        write_private(&path, &t).with_context(|| format!("writing {}", path.display()))?;
-                        tracing::info!(path = %path.display(), "created the secret key; back it up with the data");
-                        t
-                    }
-                    Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-                }
+        if let Some(k) = secret_key {
+            let k = k.trim();
+            if k.is_empty() {
+                bail!("SECRET_KEY is empty");
             }
+            return Self::from_passphrase(k);
+        }
+        let path = data_dir.join(KEY_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut bytes = [0u8; 32];
+                rand::fill(&mut bytes);
+                let t = hex::encode(bytes);
+                write_private(&path, &t).with_context(|| format!("writing {}", path.display()))?;
+                tracing::info!(path = %path.display(), "created the secret key; back it up with the data");
+                t
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let text = text.trim();
         if text.is_empty() {
-            bail!("the secret key is empty");
+            bail!("{} is empty", KEY_FILE);
         }
-        Ok(Self::from_text(text))
+        Ok(Self::from_key(Sha256::digest(text.as_bytes()).into()))
     }
 
-    fn from_text(text: &str) -> Self {
-        let key: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+    /// `SECRET_KEY` is chosen by a person, so it goes through Argon2 (with a
+    /// fixed salt: the same text must give the same key on every start).
+    fn from_passphrase(text: &str) -> anyhow::Result<Self> {
+        let mut key = [0u8; 32];
+        argon2::Argon2::default()
+            .hash_password_into(text.as_bytes(), b"supermorph secret key", &mut key)
+            .map_err(|e| anyhow::anyhow!("deriving the key from SECRET_KEY: {e}"))?;
+        Ok(Self::from_key(key))
+    }
+
+    fn from_key(key: [u8; 32]) -> Self {
         Self {
             cipher: ChaCha20Poly1305::new(&Key::from(key)),
         }
@@ -115,8 +126,8 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Encrypts secrets still stored in plain text: from before step 7, or
-/// restored from a backup.
+/// Encrypts secrets still stored in plain text: saved before secrets were
+/// encrypted, or restored from a backup.
 pub async fn encrypt_stored(db: &SqlitePool, secrets: &Secrets) -> anyhow::Result<()> {
     let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as("SELECT id, password, key_password FROM keystore")
         .fetch_all(db)
@@ -173,13 +184,13 @@ mod tests {
 
     #[test]
     fn round_trips_and_rejects_another_key() {
-        let s = Secrets::from_text("one");
+        let s = Secrets::from_passphrase("one").unwrap();
         let sealed = s.encrypt("hunter2");
         assert!(sealed.starts_with(PREFIX));
         assert_ne!(s.encrypt("hunter2"), sealed, "a fresh nonce each time");
         assert_eq!(s.decrypt(&sealed).unwrap(), "hunter2");
         assert_eq!(s.decrypt("plain").unwrap(), "plain");
-        let err = Secrets::from_text("two").decrypt(&sealed).unwrap_err();
+        let err = Secrets::from_passphrase("two").unwrap().decrypt(&sealed).unwrap_err();
         assert!(err.to_string().contains("SECRET_KEY"), "{err}");
     }
 

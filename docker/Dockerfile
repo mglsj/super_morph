@@ -46,7 +46,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp "$bin" /supermorph
 
 FROM eclipse-temurin:21-jre
-RUN useradd --system --uid 1000 --home-dir /data --create-home supermorph
+# The base image's "ubuntu" user has UID 1000; the app takes it over.
+RUN userdel --remove ubuntu 2>/dev/null || true; \
+    useradd --system --uid 1000 --home-dir /data --create-home supermorph
 COPY --from=server /supermorph /usr/local/bin/supermorph
 COPY --from=web /src/web/build /app/web
 COPY --from=helper /src/helper/build/supermorph-helper.jar /app/supermorph-helper.jar
