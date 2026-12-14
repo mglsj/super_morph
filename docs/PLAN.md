@@ -50,11 +50,11 @@ TS API types are generated from Rust (`ts-rs` or `specta`).
 - **Metadata:** Java helper (`helper/`, compiled with plain `javac` against the desktop jar; no Gradle/Kotlin toolchain) run with the desktop jar on its classpath so it always uses the same `morphe-patcher` as the build. Outputs JSON per bundle:
   - patch: `name, description, default, category, compatiblePackages[{packageName, name, appIconColor, apkFileType, formFactor, signatures, targets[{version, versionCodes, isExperimental, minSdk}]}], options[]`
   - option: `key, title, description, required, type, default, values (presets), explicitKind (Folder/FilePath/Files/Image/Color/IntSlider/FloatSlider/IntRange/FloatRange), sliderBounds, allowedExtensions`
-- **Tool versions:** the first time a jar is needed the server installs the latest stable morphe-desktop release (or uses `MORPHE_DESKTOP_JAR`). After that it never changes on its own: the admin UI (step 7) shows the current version, an **Update** button, and keeps previous jars for rollback.
-- JVM: per-job timeout + configurable `-Xmx` (Low-memory friendly). Env for now: `JAVA_MEMORY` (default `2g`), `BUILD_TIMEOUT_MINUTES` (default 30); moves to the settings UI in step 7.
+- **Tool versions:** the first time a jar is needed the server installs the latest stable morphe-desktop release (or uses `MORPHE_DESKTOP_JAR`, which turns updates off). After that it never changes on its own: Settings shows the installed versions and the latest release, an **Update** button, and **Use this** to switch back; the last 3 jars are kept (never the active one deleted).
+- JVM: per-job timeout + configurable `-Xmx` (low-memory friendly), set on the Settings page (setting `builds`: `java_memory`, `timeout_minutes`, `keep_builds`); `JAVA_MEMORY` (default `2g`) and `BUILD_TIMEOUT_MINUTES` (default 30) are the defaults until changed there.
 - **Java vendor:** use an OpenJDK build (Temurin in the image). Oracle JDK refuses the unsigned BouncyCastle provider shaded into the desktop jar, so signing fails with "JCE cannot authenticate the provider BC"; the build error says so.
 - **Options file (verified, step 4):** each build writes one entry covering all its bundles (with a single entry the CLI uses it whatever bundles are passed) listing every patch: `{"enabled": true, "options": {…all values…}}` for applied ones, `{"enabled": false, "options": {…defaults…}}` for the rest (without options the CLI warns the file is out of date). Patches are keyed by name, so same-named patches in two sources of one profile collide. Uploaded files are passed as local paths; Folder options get their zip unpacked into a directory.
-- **Helper commands:** `dump <bundle>` (metadata), `inspect <apk>` (package, version, ABIs via Morphe's `ApkInspector`; accepts .apk/.apkm/.xapk/.apks), `new-keystore <out> <alias>` (password from `SUPERMORPH_KEYSTORE_PASSWORD`; written by Morphe's own `ApkSigner`, so the CLI can read it).
+- **Helper commands:** `dump <bundle>` (metadata), `inspect <apk>` (package, version, ABIs via Morphe's `ApkInspector`; accepts .apk/.apkm/.xapk/.apks), `new-keystore <out> <alias>` (password from `SUPERMORPH_KEYSTORE_PASSWORD`; written by Morphe's own `ApkSigner`, so the CLI can read it), `finish` and `sign-jar` (§10), `check-keystore <keystore> <alias|->` (opens an uploaded PKCS12/JKS/BKS keystore and signs and verifies a test message with its key). Keys with their own password get it from `SUPERMORPH_KEY_PASSWORD`.
 - morphe-desktop keeps a `morphe-data` folder next to its jar (in `DATA_DIR/tools`); builds don't depend on it.
 
 ## 4. Patch sources
@@ -68,7 +68,7 @@ TS API types are generated from Rust (`ts-rs` or `specta`).
 
 Per app (`apk_source`): **upload** only, **play**, **apkpure**, or **auto** (Play, then APKPure). Stores sit behind an `AppStores` trait (`versions`, `download`, `play_sign_in`), faked in tests. A stored APK of the target version is always used first; downloads become `apk_file` rows with an `origin`.
 1. **Manual upload** (`.apk`, `.apkm`, `.xapk`, `.apks`).
-2. **Google Play** via the `gpapi` crate. The spike showed Play serves **only the latest version** (often newer than the patches support), so it can't be the only store. Sign-in: the one-time `oauth_token` cookie from accounts.google.com/EmbeddedSetup is exchanged for an AAS token (stored in the DB; encrypted in step 7). A device profile (gpapi codename, default `px_9a`) decides the splits; base + splits are packed into an `.apks`. gpapi's futures aren't `Send`, so each call runs on its own blocking thread.
+2. **Google Play** via the `gpapi` crate. The spike showed Play serves **only the latest version** (often newer than the patches support), so it can't be the only store. Sign-in: the one-time `oauth_token` cookie from accounts.google.com/EmbeddedSetup is exchanged for an AAS token (stored in the DB, encrypted). A device profile (gpapi codename, default `px_9a`) decides the splits; base + splits are packed into an `.apks`. gpapi's futures aren't `Send`, so each call runs on its own blocking thread.
 3. **APKPure** via its unofficial app API (`api.pureapk.com/m/v3/cms/app_version`, read with apkeep's regular expressions): many older versions, as `.apk` or `.xapk`, no account.
 - **Signer pinning:** the helper's `inspect` reports the verified signing certificates (with rotation lineage) of the APK, or of every APK in a bundle, which must agree. The app's first APK pins its current certificate, and must carry one of the certificates the patches list for the app (`compatiblePackages[].signatures`) when they list any, so a doctored mirror download can't set the pin; any APK whose lineage lacks the pin is refused (upload 400, build fails). The admin can forget the pin.
 
@@ -110,29 +110,31 @@ Per app (`apk_source`): **upload** only, **play**, **apkpure**, or **auto** (Pla
 - **Triggers:** change-driven. A check (every `check_every_hours`, default 6, 0 = off; or `POST /api/check`) refreshes the enabled sources and applies their updates (setting `apply_source_updates`), records the versions each app's stores offer (`store_version`), and queues an `auto` build for every enabled profile whose **fingerprint** (target version + each source's bundle version) differs from its last non-cancelled build's, when the target can be had (setting `auto_build`). A build that failed after getting its APK has the fingerprint too, so it isn't retried until something changes; one that failed without an APK (a store was down) is retried by the next check. The last check's report is kept and shown on the Settings page. Manual "build now" always available.
 - Live logs + status via SSE.
 - Build record: bundle version(s), app version, effective patch selection + options snapshot, morphe-desktop version, result JSON, duration, artifact. One-click **rebuild**.
-- Retention: keep last N builds per profile, prune old originals/logs.
+- Retention: after each build the worker deletes builds beyond the newest `keep_builds` (default 5, 0 = keep all) of each profile, except its latest successful one (downloads page) and, for the published profile, the F-Droid repo's 3; then downloaded APKs (not uploads) no remaining build uses. Run between builds, so no APK a build is about to use goes.
 
 ## 9. Signing
 
-- One APK keystore for all builds, generated by the first build (password from `KEYSTORE_PASSWORD`, else random and kept in the DB; encrypted with `SECRET_KEY` in step 7) **or uploaded** (step 7). morphe-desktop only takes the password as a command-line flag, so it is visible to other local users in the process list while a build runs; acceptable on a single-admin host. (BKS/PKCS12 + alias + passwords), validated by test-signing a tiny APK. Warning when replacing: breaks updates for installed apps.
-- Export keystore from admin UI; nag banner until it has been backed up.
-- Separate key for signing the F-Droid index.
+- One APK keystore for all builds, generated by the first build (password from `KEYSTORE_PASSWORD`, else random; kept in the DB encrypted) **or uploaded**: PKCS12, JKS or BKS, with alias (optional when it holds one key) and the keystore's and key's passwords, checked by the helper's `check-keystore` (signs and verifies a test message) before it replaces anything. The UI warns that replacing it breaks updates of installed apps (for the repo key: the fingerprint phones pinned). Signing happens in the helper (`finish`), passwords passed in its environment, not on the command line.
+- **Export:** the keystore file, and its alias and passwords on request (Settings). Downloading it, or a backup, marks it backed up; until then the dashboard and Settings say it isn't. An upload counts as backed up.
+- Separate key for signing the F-Droid index (same upload and export).
+- **Secrets** (keystore passwords, the Play token) are encrypted in the DB with ChaCha20-Poly1305 under a key from `SECRET_KEY`, else `DATA_DIR/secret.key` (random, made on first start). Plain values (from before step 7, or a restored backup) are encrypted at start. A lost key file makes them unreadable: back it up with the data, or use the backup feature.
 
 ## 10. Distribution
 
 - **Web**: public download page (`/downloads`, data from `GET /api/public/downloads`) listing the latest succeeded build of each enabled profile, with checksums; files at `/dl/<build id>/<App-version-Profile>.apk`, served only for those listed builds. History stays in the admin UI (`GET /api/builds/:id/apk`, admin only).
-- **F-Droid repo** at `/repo`: index-v1.json/.jar and entry.json/.jar + index-v2.json in fdroidserver 2.x's format (version 20002), the jars JAR-signed (SHA256withRSA) with the repo's own key (`keystore` purpose `fdroid`, made on first read); the fingerprint is the SHA-256 of its certificate. Works with stock F-Droid, Droid-ify, Neo Store, Obtainium. Each app's **published** profile (`profile.publish`, one per app, the first by default) contributes its last 3 succeeded builds; APKs are `/repo/<package>_<versionCode>.apk`. Indexes are made on demand and cached until the listed builds, name or address change. Address: `BASE_URL/repo`, else from the request's `Host` (indexes are kept for up to 4 addresses; more reuse one, so made-up hosts can't make it sign endlessly). App icons in the index are left for later. Deleting the published profile publishes the app's first remaining one.
-- **Version codes**: patched APKs keep the original's code, so a patch-only rebuild wouldn't be an update. morphe-desktop writes an unsigned APK; the helper's `finish` sets the version code (never lower than any earlier succeeded build of the app, from any profile: one more than the highest when the APK's own code isn't already above it, so rebuilds, a switch of the published profile and releases that bump their code by little all reach phones as updates) by rewriting only AndroidManifest.xml in place, then signs as morphe-desktop would, and reports what the index needs (package, versions, SDKs, permissions, ABIs, signer; `build.output`).
+- **F-Droid repo** at `/repo`: index-v1.json/.jar and entry.json/.jar + index-v2.json in fdroidserver 2.x's format (version 20002), the jars JAR-signed (SHA256withRSA) with the repo's own key (`keystore` purpose `fdroid`, made on first read); the fingerprint is the SHA-256 of its certificate. Works with stock F-Droid, Droid-ify, Neo Store, Obtainium. Each app's **published** profile (`profile.publish`, one per app, the first by default) contributes its last 3 succeeded builds; APKs are `/repo/<package>_<versionCode>.apk`. Indexes are made on demand and cached until the listed builds, name or address change. Address: `BASE_URL/repo`, else from the request's `Host` (indexes are kept for up to 4 addresses; more reuse one, so made-up hosts can't make it sign endlessly). App icons: the helper's `finish` takes the launcher icon from the built APK (the densest PNG/WebP of the manifest's icon; for an adaptive icon, its PNG or colour background and foreground drawn together, cropped to the visible middle and rounded; vector-only icons give none), stored per build (`build.icon_key`) and listed in both indexes as `icons/<package>.<hash>.<ext>` (any `icons*/` folder serves it). Deleting the published profile publishes the app's first remaining one.
+- **Version codes**: patched APKs keep the original's code, so a patch-only rebuild wouldn't be an update. morphe-desktop writes an unsigned APK; the helper's `finish` sets the version code (never lower than any earlier succeeded build of the app, from any profile: one more than the highest when the APK's own code isn't already above it, so rebuilds, a switch of the published profile and releases that bump their code by little all reach phones as updates) by rewriting only AndroidManifest.xml in place, then signs as morphe-desktop would, and reports what the index needs (package, versions, SDKs, permissions, ABIs, signer, icon; `build.built_apk`).
 - **Obtainium** import file at `/obtainium.json` and per-app `obtainium://app` links: each app follows the F-Droid repo (`overrideSource: FDroidRepo`) with `useVersionCodeAsOSVersion`, so raised version codes count as updates.
-- Artifacts served by streaming from local storage or via signed S3 URLs.
+- Artifacts are streamed through the server from local storage or S3 (not redirected to signed S3 URLs: phones may not reach the bucket's address).
 
 ## 11. Storage & config
 
 - **DB:** SQLite via `sqlx` (migrations, compile-checked queries).
-- **Files:** `object_store` — local dir by default, S3/MinIO/R2 via config. Holds original APKs, patched APKs, bundles, option uploads, logs.
+- **Files:** `object_store` — `DATA_DIR/files` by default, or an S3 bucket (`S3_BUCKET`, `S3_REGION` default `us-east-1`, `S3_ENDPOINT` for MinIO/R2, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PREFIX`). Holds original APKs, patched APKs, icons, bundles, option uploads, keystores, logs.
 - **Env (bootstrap only):** `DATA_DIR`, `BASE_URL`, `S3_*`, `KEYSTORE_PASSWORD`, `SECRET_KEY` (encrypts secrets in DB), `ADMIN_*`.
-- **DB/UI:** patch sources, Play account (AAS token; encrypted with `SECRET_KEY` in step 7), poll schedule, JVM memory, retention, etc.
-- **Backup:** "Export backup" zip (DB + keystores + option uploads; no APKs). Restore from the setup wizard.
+- **DB/UI:** patch sources, Play account (AAS token, encrypted), poll schedule, JVM memory, build time limit, retention, repo name.
+- **Backup:** Settings → "Download backup": a zip encrypted with a passphrase (AES-256) holding the DB (sessions dropped, secrets decrypted so it restores under another `SECRET_KEY`), keystores, option uploads and patch bundles; no APKs, build files or logs. Restored from the setup page (only while no admin exists): the DB is migrated to the current schema, secrets sealed with this server's key, every table replaced; build records stay (their version codes keep new builds updates) without files, APK rows and other machines' tool jars go, and fingerprints are cleared so the next check rebuilds everything enabled.
+- **Docker:** `docker/Dockerfile` (web UI and helper built once, server cross-compiled with `xx` for amd64/arm64, Temurin 21 JRE, non-root, `/data` volume, healthcheck on `/healthz`) and `docker/compose.yaml`. GitHub Actions (`.github/workflows/ci.yml`): fmt, clippy, tests, generated types up to date, web check/test/build, helper build, then the multi-arch image to GHCR.
 
 ## 12. Data model (sketch)
 
@@ -140,11 +142,11 @@ Per app (`apk_source`): **upload** only, **play**, **apkpure**, or **auto** (Pla
 admin(id, username, password_hash, created_at)
 session(id, admin_id, expires_at)
 setting(key, value_json)                         -- automation, play account, last_check
-tool_version(id, kind['morphe-desktop'], version, path, active)
+tool_version(id, kind['morphe-desktop'], version, path, active, installed_at)
 patch_source(id, name, repo_url, prerelease, pinned_release, latest_release, verified, enabled)
 bundle(id, source_id, version, file_key, metadata_json, fetched_at)
 app(id, package_name, name, icon_color, apk_source['upload'|'play'|'apkpure'|'auto'],
-    signer_sha256, checked_at, check_error)
+    signer_sha256, checked_at, check_error, top_version_code)   -- highest code built
 store_version(app_id, store, version, version_code, seen_at)   -- offered at the last check
 profile(id, app_id, name, enabled, version_mode, pinned_version,
         allow_experimental, allow_force, abis_json, publish)
@@ -155,18 +157,18 @@ option_value(profile_id, bundle_source_id, patch_name, key, value_json)
 option_file(id, file_key, original_name, sha256)
 apk_file(id, app_id, version, version_code, min_sdk, architectures_json, is_bundle,
          original_name, file_key, sha256, size, uploaded_at, origin, signers_json)
-build(id, profile_id, trigger, status, apk_file_id, app_version, target_version, fingerprint, version_code, output_json, plan_json
+build(id, profile_id, trigger, status, apk_file_id, app_version, target_version, fingerprint, version_code, built_apk_json, icon_key, plan_json
       (bundles, patches + options, skipped, abis, force), tool_version, report_json,
       error, artifact_key, artifact_name, sha256, size, log_key,
       queued_at, started_at, finished_at)          -- job and record in one
-keystore(id, purpose['apk'|'fdroid'], file_key, alias, password,
+keystore(id, purpose['apk'|'fdroid'], file_key, alias, password, key_password,   -- passwords encrypted
          certificate_sha256, created_at, backed_up_at)
 ```
 
 ## 13. API outline
 
 ```
-POST /api/setup                 first-run admin + optional backup restore
+POST /api/setup                 first-run admin     POST /api/setup/restore (multipart: file, passphrase; before setup)
 POST /api/auth/login|logout     GET /api/auth/me
 GET/POST/PATCH/DELETE /api/sources[/:id]      POST /api/sources/:id/refresh|apply-update
 GET  /api/sources/:id/bundle   pinned bundle: manifest, per-app summaries, all patches (UI filters by app)
@@ -177,17 +179,18 @@ GET/PATCH/DELETE /api/profiles/:pid           (the last profile of an app can't 
 GET/PUT /api/profiles/:pid/selection          POST …/selection/reset {source_id?}
 POST /api/profiles/:pid/option-files (multipart, 50 MB)   DELETE /api/option-files/:id
 POST /api/profiles/:pid/build {apk_file_id?}  GET /api/builds?app_id&profile_id&before&limit
-GET/DELETE /api/builds/:id   GET …/log|apk   POST …/rebuild|cancel   GET /api/keystore
+GET/DELETE /api/builds/:id   GET …/log|apk   POST …/rebuild|cancel
+GET /api/keystore   PUT /api/keystore/:purpose (multipart: file, password, alias?, key_password?)
+GET /api/keystore/:purpose/file|secret          (purpose: apk | fdroid)
 GET  /api/events                              SSE
-GET /api/settings   PUT /api/settings/automation   PUT/DELETE /api/settings/play {email, oauth_token, device?}
+GET /api/settings   PUT /api/settings/automation|builds   PUT/DELETE /api/settings/play {email, oauth_token, device?}
 POST /api/check                 full update check now (409 while one runs)
 PUT /api/settings/repo {name, description}   PATCH /api/profiles/:pid {publish}
-/api/settings/keystore (upload/export, step 7)
-GET/POST /api/tools/morphe      (versions, update, activate)
-GET  /api/backup                POST /api/backup/restore
+GET /api/tools/desktop   POST /api/tools/desktop/update   POST /api/tools/desktop/activate {version}
+POST /api/backup {passphrase}   → encrypted zip
 — public —
 GET /downloads  /api/public/downloads  /api/public/repo (address, fingerprint, links)  /dl/:build/:file
-GET /repo/{index-v1.jar,index-v1.json,entry.jar,entry.json,index-v2.json,<package>_<code>.apk}  /obtainium.json  /healthz
+GET /repo/{index-v1.jar,index-v1.json,entry.jar,entry.json,index-v2.json,<package>_<code>.apk}  /repo/icons*/<icon>  /obtainium.json  /healthz
 ```
 
 ## 14. Quality
@@ -207,7 +210,7 @@ GET /repo/{index-v1.jar,index-v1.json,entry.jar,entry.json,index-v2.json,<packag
 | 4 | Builds | Manual APK upload, job queue, morphe-desktop invocation, SSE logs, build history, web downloads, keystore generation — **first usable release** |
 | 5 | Automation | Google Play + APKPure sources, signer pinning, version targeting, change detection + auto rebuild |
 | 6 | Distribution | Signed F-Droid repo, Obtainium feed, version codes raised per rebuild |
-| 7 | Polish | Encrypt DB secrets (keystore password, Play token) with `SECRET_KEY`, S3 backend, keystore upload/export, backup/restore, retention pruning, morphe-desktop update/rollback |
+| 7 | Polish | Encrypt DB secrets (keystore passwords, Play token) with `SECRET_KEY`/`secret.key`, S3 backend, keystore upload/export, passphrase-encrypted backup/restore, retention pruning, morphe-desktop update/rollback, build settings in the UI, app icons in the repo, Docker image + compose, CI |
 
 ## 16. Open risks
 
@@ -216,4 +219,7 @@ GET /repo/{index-v1.jar,index-v1.json,entry.jar,entry.json,index-v2.json,<packag
 - Option schema fields in `patches-list.json` not verified verbatim; helper output (from the patcher itself) is the source of truth.
 - Raised version codes run ahead of the app's own: after rebuilds, a sideloaded official APK of the same version looks older. Harmless (it is signed differently, so it can't replace the patched app anyway).
 - Disabled profiles (not built automatically) also leave the repo and the downloads page; publish a profile that builds.
+- `DATA_DIR/secret.key` (or `SECRET_KEY`) is needed to read the stored passwords: copying the data directory without it loses them. The backup doesn't need it.
+- Restoring keeps build history but not its files: until the apps are built again the downloads page and repo are empty, and phones see the next builds as updates (version codes continue).
+- The Docker image wasn't built in development (no Docker daemon there); CI builds it.
 - Distributing patched proprietary APKs: keep to LAN/personal use.

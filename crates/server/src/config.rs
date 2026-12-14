@@ -25,6 +25,48 @@ pub struct Config {
     pub build_timeout: std::time::Duration,
     /// Password for a newly generated APK signing keystore; random when unset.
     pub keystore_password: Option<String>,
+    /// Encrypts secrets in the database; `DATA_DIR/secret.key` when unset.
+    pub secret_key: Option<String>,
+    /// Store files in S3 (or MinIO, R2, …) instead of `DATA_DIR/files`.
+    pub s3: Option<S3Config>,
+}
+
+/// An S3 bucket for files, from `S3_*`.
+#[derive(Clone)]
+pub struct S3Config {
+    pub bucket: String,
+    /// Default `us-east-1`; R2 wants `auto`.
+    pub region: String,
+    /// For S3-compatible stores, e.g. `http://minio:9000`.
+    pub endpoint: Option<String>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    /// Key prefix inside the bucket.
+    pub prefix: Option<String>,
+}
+
+impl std::fmt::Debug for S3Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Config")
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("endpoint", &self.endpoint)
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+impl S3Config {
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            bucket: env_opt("S3_BUCKET")?,
+            region: env_opt("S3_REGION").unwrap_or_else(|| "us-east-1".into()),
+            endpoint: env_opt("S3_ENDPOINT"),
+            access_key_id: env_opt("S3_ACCESS_KEY_ID"),
+            secret_access_key: env_opt("S3_SECRET_ACCESS_KEY"),
+            prefix: env_opt("S3_PREFIX"),
+        })
+    }
 }
 
 fn env_opt(key: &str) -> Option<String> {
@@ -60,6 +102,8 @@ impl Config {
                     * 60,
             ),
             keystore_password: env_opt("KEYSTORE_PASSWORD"),
+            secret_key: env_opt("SECRET_KEY"),
+            s3: S3Config::from_env(),
         })
     }
 
@@ -77,6 +121,8 @@ impl Config {
             java_memory: "1g".into(),
             build_timeout: std::time::Duration::from_secs(60),
             keystore_password: None,
+            secret_key: None,
+            s3: None,
         }
     }
 

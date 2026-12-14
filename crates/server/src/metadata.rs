@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Helper JSON schema this server understands.
-pub const HELPER_SCHEMA: u32 = 2;
+pub const HELPER_SCHEMA: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn parses_helper_output() {
-        let json = r##"{"schema":2,"signer":"abc=","signatureError":null,
+        let json = r##"{"schema":3,"signer":"abc=","signatureError":null,
           "manifest":{"name":"Morphe Patches","version":"2.5.0","description":null,"source":null,"author":null,
             "website":null,"license":null,"patcherVersion":"2.8.2","requiresNewerPatcher":false},
           "patches":[{"name":"Change installer source","description":"Spoofs.","default":false,"category":null,

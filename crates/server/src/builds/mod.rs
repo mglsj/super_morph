@@ -2,6 +2,7 @@
 //! status and log lines sent to [`Events`] subscribers.
 
 pub mod plan;
+pub mod retention;
 pub mod worker;
 
 use std::{
@@ -115,6 +116,9 @@ pub struct BuildView {
     #[serde(skip)]
     #[ts(skip)]
     pub log_key: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub icon_key: Option<String>,
 }
 
 macro_rules! select_builds {
@@ -122,7 +126,7 @@ macro_rules! select_builds {
         concat!(
             "SELECT b.id, b.profile_id, p.name AS profile_name, a.id AS app_id, a.name AS app_name, a.package_name, ",
             "b.trigger, b.status, b.apk_file_id, b.app_version, b.target_version, b.version_code, b.plan, b.tool_version, b.report, b.error, ",
-            "b.artifact_name, b.sha256, b.size, b.queued_at, b.started_at, b.finished_at, b.artifact_key, b.log_key ",
+            "b.artifact_name, b.sha256, b.size, b.queued_at, b.started_at, b.finished_at, b.artifact_key, b.log_key, b.icon_key ",
             "FROM build b JOIN profile p ON p.id = b.profile_id JOIN app a ON a.id = p.app_id ",
             $rest
         )
@@ -160,7 +164,7 @@ struct Slot {
 
 /// Queue wake-ups, the running build and the event stream.
 pub struct Builds {
-    wake: Notify,
+    pub(crate) wake: Notify,
     slot: Mutex<Slot>,
     events: broadcast::Sender<Event>,
 }
@@ -423,7 +427,13 @@ pub async fn delete(state: &AppState, id: i64) -> Result<()> {
         .bind(id)
         .execute(&state.db)
         .await?;
-    delete_files(state, [build.artifact_key, build.log_key].into_iter().flatten()).await;
+    delete_files(
+        state,
+        [build.artifact_key, build.log_key, build.icon_key]
+            .into_iter()
+            .flatten(),
+    )
+    .await;
     Ok(())
 }
 
@@ -442,6 +452,9 @@ pub async fn log(state: &AppState, id: i64) -> Result<Vec<String>> {
     }
 }
 
+/// A build's id and the keys of its artifact, log and icon.
+pub(crate) type BuildFiles = (i64, Option<String>, Option<String>, Option<String>);
+
 /// The builds of profiles about to be deleted: read before the delete,
 /// cleaned up with [`ProfileBuilds::remove`] after it.
 pub(crate) struct ProfileBuilds {
@@ -452,15 +465,15 @@ pub(crate) struct ProfileBuilds {
 impl ProfileBuilds {
     pub(crate) async fn of(db: &SqlitePool, profile_ids: &[i64]) -> Result<Self> {
         let ids = serde_json::to_string(profile_ids).map_err(anyhow::Error::from)?;
-        let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT id, artifact_key, log_key FROM build WHERE profile_id IN (SELECT value FROM json_each(?))",
+        let rows: Vec<BuildFiles> = sqlx::query_as(
+            "SELECT id, artifact_key, log_key, icon_key FROM build WHERE profile_id IN (SELECT value FROM json_each(?))",
         )
         .bind(&ids)
         .fetch_all(db)
         .await?;
         Ok(Self {
             ids: rows.iter().map(|r| r.0).collect(),
-            keys: rows.into_iter().flat_map(|(_, a, l)| [a, l]).flatten().collect(),
+            keys: rows.into_iter().flat_map(|(_, a, l, i)| [a, l, i]).flatten().collect(),
         })
     }
 

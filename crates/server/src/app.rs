@@ -16,6 +16,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/api", api::router())
         .route("/dl/{id}/{name}", get(api::builds::download_file))
         .route("/repo/{name}", get(api::repo::file))
+        .route("/repo/{folder}/{name}", get(api::repo::icon))
         .route("/obtainium.json", get(api::repo::obtainium))
         .fallback_service(spa)
         .layer(TraceLayer::new_for_http())

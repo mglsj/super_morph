@@ -46,7 +46,12 @@ pub async fn run(state: AppState) {
         // Register interest before looking, so a build queued meanwhile isn't missed.
         let woken = state.builds.wake.notified();
         match next(&state).await {
-            Ok(Some((id, profile_id))) => run_one(&state, id, profile_id).await,
+            Ok(Some((id, profile_id))) => {
+                run_one(&state, id, profile_id).await;
+                if let Err(e) = super::retention::prune(&state).await {
+                    tracing::error!(error = ?e, "deleting old builds");
+                }
+            }
             Ok(None) => woken.await,
             Err(e) => {
                 tracing::error!(error = ?e, "build queue");
@@ -103,6 +108,7 @@ struct Outcome {
     tool_version: Option<String>,
     report: Option<PatchReport>,
     artifact: Option<Artifact>,
+    icon_key: Option<String>,
 }
 
 async fn run_one(state: &AppState, id: i64, profile_id: i64) {
@@ -183,7 +189,7 @@ async fn finish(
     .await?;
     if res.rows_affected() == 0 {
         // The profile was deleted during the build.
-        super::delete_files(state, artifact_key.into_iter().chain(log_key)).await;
+        super::delete_files(state, artifact_key.into_iter().chain(log_key).chain(o.icon_key)).await;
     }
     Ok(())
 }
@@ -238,7 +244,7 @@ async fn download(job: &Job, sel: &ProfileSelection, version: Option<&str>) -> a
     if stores.is_empty() {
         bail!("no APK of version {version} has been uploaded");
     }
-    let play = settings::play_account(&state.db).await?;
+    let play = settings::play_account(&state.db, &state.secrets).await?;
     let dir = job.work.join("download");
     tokio::fs::create_dir_all(&dir).await?;
     let offered = available.offered.get(version);
@@ -432,6 +438,7 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     outcome.tool_version = Some(tool_version);
 
     let unsigned = work.join("unsigned.apk");
+    let limits = settings::builds(&state.db, &state.config).await?;
     let run = PatchRun {
         apk: input,
         bundles: bundle_paths,
@@ -440,6 +447,8 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
         force: rules.force,
         work_dir: work.clone(),
         output: unsigned.clone(),
+        memory: limits.java_memory.clone(),
+        timeout: limits.timeout(),
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let patching = state.services.patch_tool.patch(&run, tx, job.cancel.clone());
@@ -477,12 +486,25 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     let name = artifact_name(&sel, &apk.version);
     let key = format!("builds/{package}/{}/{name}", job.id);
     state.storage.put_file(&key, &output).await?;
-    sqlx::query("UPDATE build SET sha256 = ?, size = ?, version_code = ?, built_apk = ? WHERE id = ?")
+    if let Some(file) = &built.icon {
+        let ext = Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("png");
+        let icon_key = format!("builds/{package}/{}/icon.{ext}", job.id);
+        state.storage.put_file(&icon_key, &work.join(file)).await?;
+        outcome.icon_key = Some(icon_key);
+    }
+    sqlx::query("UPDATE build SET sha256 = ?, size = ?, version_code = ?, built_apk = ?, icon_key = ? WHERE id = ?")
         .bind(&sha256)
         .bind(size as i64)
         .bind(built.version_code)
         .bind(serde_json::to_string(&built)?)
+        .bind(&outcome.icon_key)
         .bind(job.id)
+        .execute(&state.db)
+        .await?;
+    // Phones may have this code now; no later build goes below it.
+    sqlx::query("UPDATE app SET top_version_code = MAX(COALESCE(top_version_code, 0), ?) WHERE id = ?")
+        .bind(built.version_code)
+        .bind(sel.app.id)
         .execute(&state.db)
         .await?;
     job.log(format!(
@@ -503,14 +525,10 @@ async fn next_version_code(state: &AppState, app_id: i64, apk: &ApkFileView) -> 
     let Some(base) = apk.version_code else {
         return Ok(None);
     };
-    let highest: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(b.version_code) FROM build b JOIN profile p ON p.id = b.profile_id
-         WHERE p.app_id = ? AND b.status = ?",
-    )
-    .bind(app_id)
-    .bind(BuildStatus::Succeeded)
-    .fetch_one(&state.db)
-    .await?;
+    let highest: Option<i64> = sqlx::query_scalar("SELECT top_version_code FROM app WHERE id = ?")
+        .bind(app_id)
+        .fetch_one(&state.db)
+        .await?;
     // Android version codes are positive 32-bit numbers.
     Ok(highest
         .filter(|&h| h >= base)

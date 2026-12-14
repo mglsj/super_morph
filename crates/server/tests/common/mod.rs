@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use anyhow::Context;
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -20,7 +21,7 @@ use supermorph::{
     AppState, Config, app,
     github::{Asset, Downloaded, Release, ReleaseClient},
     metadata::BundleMetadata,
-    morphe::{ApkInfo, BuiltApk, NewKeystore, PatchReport, PatchRun, PatchTool, Signing},
+    morphe::{ApkInfo, BuiltApk, CheckedKeystore, NewKeystore, PatchReport, PatchRun, PatchTool, Signing},
     state::Services,
     stores::{AppStores, PlayAccount, RemoteVersion, Store},
 };
@@ -190,6 +191,8 @@ pub struct RecordedRun {
     pub bundles: usize,
     /// Option files present in the work directory, by option value path.
     pub files: HashMap<String, Vec<u8>>,
+    pub memory: String,
+    pub timeout_secs: u64,
 }
 
 /// What the fake tool saw when finishing (signing) a patched APK.
@@ -197,6 +200,7 @@ pub struct RecordedRun {
 pub struct RecordedFinish {
     pub keystore: Vec<u8>,
     pub password: String,
+    pub key_password: Option<String>,
     pub version_code: Option<i64>,
 }
 
@@ -205,7 +209,9 @@ pub struct RecordedFinish {
 /// `+patched` to the APK; finishing appends `+code<n>` when it sets one. An APK whose JSON has
 /// `"hang": true` patches until cancelled; `"fail": "reason"` fails with
 /// that reason; `"patchedPackage"` is the package name after patching.
-/// Signed jars are `signed:` and the file.
+/// Signed jars are `signed:` and the file. Keystores are
+/// `keystore:<alias>:<password>[:<key password>]`; finishing writes the icon
+/// `icon:<package>`.
 #[derive(Default)]
 pub struct FileTool {
     pub runs: Mutex<Vec<RecordedRun>>,
@@ -243,6 +249,28 @@ impl PatchTool for FileTool {
         })
     }
 
+    async fn check_keystore(&self, signing: &Signing) -> anyhow::Result<CheckedKeystore> {
+        let bytes = std::fs::read(&signing.keystore)?;
+        let text = String::from_utf8(bytes.clone()).unwrap_or_default();
+        let mut parts = text.strip_prefix("keystore:").context("not a keystore")?.split(':');
+        let (alias, password) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let key_password = parts.next().unwrap_or(password);
+        anyhow::ensure!(password == signing.password, "can't open the keystore: wrong password");
+        anyhow::ensure!(
+            signing.alias.is_empty() || signing.alias == alias,
+            "the keystore has no key named {}",
+            signing.alias
+        );
+        anyhow::ensure!(
+            signing.key_password.as_deref().unwrap_or(&signing.password) == key_password,
+            "wrong password for the key {alias}"
+        );
+        Ok(CheckedKeystore {
+            alias: alias.into(),
+            certificate_sha256: hex::encode(Sha256::digest(&bytes)),
+        })
+    }
+
     async fn version(&self) -> anyhow::Result<String> {
         Ok("9.9.9".into())
     }
@@ -266,8 +294,15 @@ impl PatchTool for FileTool {
         self.finishes.lock().unwrap().push(RecordedFinish {
             keystore: keystore.clone(),
             password: signing.password.clone(),
+            key_password: signing.key_password.clone(),
             version_code,
         });
+        let package = info["patchedPackage"]
+            .as_str()
+            .or(info["packageName"].as_str())
+            .unwrap_or_default();
+        let icon = format!("{}.icon.png", out.file_name().unwrap().to_string_lossy());
+        std::fs::write(out.with_file_name(&icon), format!("icon:{package}"))?;
         Ok(BuiltApk {
             package_name: info["patchedPackage"]
                 .as_str()
@@ -281,6 +316,7 @@ impl PatchTool for FileTool {
             permissions: vec!["android.permission.INTERNET".into()],
             nativecode: vec!["arm64-v8a".into()],
             signers: vec![hex::encode(Sha256::digest(&keystore))],
+            icon: Some(icon),
         })
     }
 
@@ -323,6 +359,8 @@ impl PatchTool for FileTool {
             force: run.force,
             bundles: run.bundles.len(),
             files,
+            memory: run.memory.clone(),
+            timeout_secs: run.timeout.as_secs(),
         });
         log.send("INFO: patching".into()).ok();
         if info["hang"] == true {
@@ -487,7 +525,7 @@ pub const OFFICIAL_SIGNER: &str = "g8Ys9leTu2yeixojeR35HrNkK6eOSLpA6nNIizRutqI="
 /// Fake bundle bytes: metadata JSON with one YouTube patch and one universal patch.
 pub fn bundle_bytes(version: &str, signer: Option<&str>) -> Vec<u8> {
     json!({
-        "schema": 2,
+        "schema": 3,
         "signer": signer,
         "signatureError": null,
         "manifest": {"name": "Test Patches", "version": version, "description": null, "source": null,
@@ -515,7 +553,7 @@ pub const YOUTUBE: &str = "com.google.android.youtube";
 /// Fake bundle bytes with the given patches (JSON array of PatchInfo).
 pub fn bundle_with(version: &str, signer: Option<&str>, patches: Value) -> Vec<u8> {
     json!({
-        "schema": 2, "signer": signer, "signatureError": null,
+        "schema": 3, "signer": signer, "signatureError": null,
         "manifest": {"name": "Test Patches", "version": version, "description": null, "source": null,
             "author": null, "website": null, "license": null, "patcherVersion": "1.0.0",
             "requiresNewerPatcher": false},
@@ -612,6 +650,69 @@ impl TestApp {
     }
 
     /// Sends a multipart file upload.
+    /// A multipart form: (name, file name if a file, bytes) per field.
+    pub async fn form(
+        &self,
+        method: &str,
+        path: &str,
+        fields: &[(&str, Option<&str>, &[u8])],
+        cookie: Option<&str>,
+    ) -> Resp {
+        let boundary = "XBOUNDARYX";
+        let mut body = Vec::new();
+        for (name, file, bytes) in fields {
+            let filename = file.map(|f| format!("; filename=\"{f}\"")).unwrap_or_default();
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"{filename}\r\n\r\n").as_bytes(),
+            );
+            body.extend_from_slice(bytes);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-supermorph-csrf", "1")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            );
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        let res = self
+            .router
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Resp {
+            status,
+            cookie: None,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
+    /// POST JSON, returning the raw response.
+    pub async fn post_raw(
+        &self,
+        path: &str,
+        body: Value,
+        cookie: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("x-supermorph-csrf", "1")
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.raw(req).await
+    }
+
     pub async fn upload(&self, path: &str, filename: &str, bytes: &[u8], cookie: &str) -> Resp {
         let boundary = "XBOUNDARYX";
         let mut body = Vec::new();

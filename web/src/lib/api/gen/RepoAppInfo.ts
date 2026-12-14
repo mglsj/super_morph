@@ -8,4 +8,8 @@ obtainium_link: string, package_name: string, name: string, profile_name: string
 /**
  * Build ids in the repo, newest first.
  */
-build_ids: Array<number>, };
+build_ids: Array<number>, 
+/**
+ * The icon's file name, served at `/repo/icons/<icon>`.
+ */
+icon: string | null, };

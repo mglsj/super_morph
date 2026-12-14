@@ -11,7 +11,7 @@ use axum::{
     },
 };
 use futures_util::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
@@ -23,7 +23,6 @@ use crate::{
     apk_files::{self, ApkFileView},
     builds::{self, Artifact, BuildFilter, BuildTrigger, BuildView, Download},
     error::{ApiError, ApiResult},
-    signing::{self, KeystoreView},
 };
 
 pub async fn list_apks(
@@ -143,22 +142,6 @@ pub async fn events(
         })
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
-#[derive(Debug, Serialize, TS)]
-#[ts(export)]
-pub struct KeystoreStatus {
-    /// `None` until the first build creates it.
-    pub apk: Option<KeystoreView>,
-    /// Signs the F-Droid repo index; `None` until the repo is first read.
-    pub fdroid: Option<KeystoreView>,
-}
-
-pub async fn keystore(_: AdminSession, State(state): State<AppState>) -> ApiResult<Json<KeystoreStatus>> {
-    Ok(Json(KeystoreStatus {
-        apk: signing::get(&state.db, signing::Purpose::Apk).await?,
-        fdroid: signing::get(&state.db, signing::Purpose::Fdroid).await?,
-    }))
 }
 
 /// Public: the latest build of each enabled profile.

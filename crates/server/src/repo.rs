@@ -104,6 +104,7 @@ struct Published {
     sha256: String,
     size: i64,
     finished_at: i64,
+    icon_key: Option<String>,
     #[sqlx(json)]
     built_apk: BuiltApk,
     #[sqlx(json(nullable))]
@@ -134,7 +135,7 @@ struct Listing {
 async fn published(db: &SqlitePool) -> ApiResult<Listing> {
     let rows: Vec<Published> = sqlx::query_as(
         "SELECT b.id AS build_id, p.id AS profile_id, a.name AS app_name, p.name AS profile_name,
-                b.artifact_key, b.artifact_name, b.sha256, b.size, b.finished_at, b.built_apk, b.report
+                b.artifact_key, b.artifact_name, b.sha256, b.size, b.finished_at, b.icon_key, b.built_apk, b.report
          FROM build b JOIN profile p ON p.id = b.profile_id JOIN app a ON a.id = p.app_id
          WHERE p.publish = 1 AND p.enabled = 1 AND b.status = ?1 AND b.built_apk IS NOT NULL
            AND b.artifact_key IS NOT NULL
@@ -184,6 +185,15 @@ pub struct RepoApp {
     pub version_code: i64,
     /// Build ids in the repo, newest first.
     pub build_ids: Vec<i64>,
+    /// The icon's file name, served at `/repo/icons/<icon>`.
+    pub icon: Option<String>,
+}
+
+/// An app icon in the repo.
+struct Icon {
+    name: String,
+    sha256: String,
+    bytes: Bytes,
 }
 
 /// The made indexes.
@@ -197,6 +207,7 @@ pub struct RepoIndex {
     pub conflicts: Vec<String>,
     files: HashMap<&'static str, Bytes>,
     apks: HashMap<String, Artifact>,
+    icons: HashMap<String, Bytes>,
 }
 
 impl RepoIndex {
@@ -206,6 +217,11 @@ impl RepoIndex {
 
     pub fn apk(&self, name: &str) -> Option<&Artifact> {
         self.apks.get(name)
+    }
+
+    /// An icon by file name (any `icons*/` folder serves the same one).
+    pub fn icon(&self, name: &str) -> Option<Bytes> {
+        self.icons.get(name).cloned()
     }
 
     /// Obtainium's import format: each app followed through this repo, its
@@ -249,6 +265,12 @@ const ADDRESSES: usize = 4;
 #[derive(Default)]
 pub struct Repo {
     made: tokio::sync::Mutex<Vec<Arc<RepoIndex>>>,
+}
+
+/// Drops the made indexes, so the next request signs them again (after the
+/// repo key changes).
+pub async fn forget(state: &AppState) {
+    state.repo.made.lock().await.clear();
 }
 
 /// The indexes for what is published now, made again if that changed.
@@ -295,7 +317,30 @@ async fn generate(
         .to_ascii_lowercase();
     let timestamp = now_millis();
 
-    let (v1, v2) = indexes(address, &settings, &packages, timestamp);
+    // Each app's icon, from its newest build that has one.
+    let mut icons: HashMap<String, Icon> = HashMap::new();
+    for (package, list) in &packages {
+        let Some(key) = list.iter().find_map(|p| p.icon_key.as_deref()) else {
+            continue;
+        };
+        match state.storage.get_bytes(key).await {
+            Ok(bytes) => {
+                let sha256 = hex::encode(Sha256::digest(&bytes));
+                let ext = key.rsplit_once('.').map_or("png", |(_, e)| e);
+                icons.insert(
+                    package.clone(),
+                    Icon {
+                        name: format!("{package}.{}.{ext}", &sha256[..12]),
+                        sha256,
+                        bytes: bytes.into(),
+                    },
+                );
+            }
+            Err(e) => tracing::warn!(error = ?e, key, "could not read an app icon"),
+        }
+    }
+
+    let (v1, v2) = indexes(address, &settings, &packages, &icons, timestamp);
     let v1 = serde_json::to_vec(&v1).context("encoding index-v1.json")?;
     let v2 = serde_json::to_vec(&v2).context("encoding index-v2.json")?;
     let entry = serde_json::to_vec(&json!({
@@ -346,6 +391,7 @@ async fn generate(
             version_name: newest.built_apk.version_name.clone(),
             version_code: newest.built_apk.version_code,
             build_ids: list.iter().map(|p| p.build_id).collect(),
+            icon: icons.get(&newest.built_apk.package_name).map(|i| i.name.clone()),
         });
         for p in list {
             apks.insert(
@@ -367,6 +413,7 @@ async fn generate(
         conflicts,
         files,
         apks,
+        icons: icons.into_values().map(|i| (i.name, i.bytes)).collect(),
     })
 }
 
@@ -375,6 +422,7 @@ fn indexes(
     address: &str,
     settings: &RepoSettings,
     packages: &BTreeMap<String, Vec<Published>>,
+    icons: &HashMap<String, Icon>,
     timestamp: i64,
 ) -> (Value, Value) {
     let en = |s: &str| json!({ "en-US": s });
@@ -451,18 +499,29 @@ fn indexes(
             );
         }
         v1_packages.insert(package.clone(), Value::Array(v1_versions));
+        let mut metadata = json!({
+            "added": added,
+            "lastUpdated": updated,
+            "name": en(&newest.app_name),
+            "summary": en(&summary),
+            "description": en(&description),
+            "license": "Unknown",
+            "preferredSigner": newest.signer(),
+        });
+        if let Some(icon) = icons.get(package) {
+            metadata["icon"] = json!({ "en-US": {
+                "name": format!("/icons/{}", icon.name),
+                "sha256": icon.sha256,
+                "size": icon.bytes.len(),
+            }});
+            if let Some(app) = v1_apps.last_mut() {
+                app["icon"] = json!(icon.name);
+            }
+        }
         v2_packages.insert(
             package.clone(),
             json!({
-                "metadata": {
-                    "added": added,
-                    "lastUpdated": updated,
-                    "name": en(&newest.app_name),
-                    "summary": en(&summary),
-                    "description": en(&description),
-                    "license": "Unknown",
-                    "preferredSigner": newest.signer(),
-                },
+                "metadata": metadata,
                 "versions": v2_versions,
             }),
         );

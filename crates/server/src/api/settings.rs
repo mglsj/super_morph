@@ -10,7 +10,7 @@ use crate::{
     automation::{self, CheckReport},
     error::{ApiError, ApiResult},
     repo::{self, RepoSettings},
-    settings::{self, Automation},
+    settings::{self, Automation, BuildSettings},
     stores::{DEFAULT_PLAY_DEVICE, PLAY_DEVICES},
 };
 
@@ -33,6 +33,7 @@ pub struct PlayDevice {
 #[ts(export)]
 pub struct SettingsView {
     pub automation: Automation,
+    pub builds: BuildSettings,
     pub play: Option<PlayAccountView>,
     pub play_devices: Vec<PlayDevice>,
     pub last_check: Option<CheckReport>,
@@ -42,10 +43,13 @@ pub struct SettingsView {
 async fn view(state: &AppState) -> ApiResult<SettingsView> {
     Ok(SettingsView {
         automation: settings::automation(&state.db).await?,
-        play: settings::play_account(&state.db).await?.map(|a| PlayAccountView {
-            email: a.email,
-            device: a.device,
-        }),
+        builds: settings::builds(&state.db, &state.config).await?,
+        play: settings::play_account(&state.db, &state.secrets)
+            .await?
+            .map(|a| PlayAccountView {
+                email: a.email,
+                device: a.device,
+            }),
         play_devices: PLAY_DEVICES
             .iter()
             .map(|(id, label)| PlayDevice {
@@ -69,6 +73,15 @@ pub async fn set_automation(
 ) -> ApiResult<Json<SettingsView>> {
     settings::set_automation(&state.db, &body).await?;
     state.checks.wake.notify_one();
+    Ok(Json(view(&state).await?))
+}
+
+pub async fn set_builds(
+    _: AdminSession,
+    State(state): State<AppState>,
+    Json(body): Json<BuildSettings>,
+) -> ApiResult<Json<SettingsView>> {
+    settings::set_builds(&state.db, &body).await?;
     Ok(Json(view(&state).await?))
 }
 
@@ -107,12 +120,12 @@ pub async fn set_play(
         .play_sign_in(email, token, device)
         .await
         .map_err(|e| ApiError::Upstream(format!("{e:#}")))?;
-    settings::set_play_account(&state.db, Some(&account)).await?;
+    settings::set_play_account(&state.db, &state.secrets, Some(&account)).await?;
     Ok(Json(view(&state).await?))
 }
 
 pub async fn delete_play(_: AdminSession, State(state): State<AppState>) -> ApiResult<Json<SettingsView>> {
-    settings::set_play_account(&state.db, None).await?;
+    settings::set_play_account(&state.db, &state.secrets, None).await?;
     Ok(Json(view(&state).await?))
 }
 

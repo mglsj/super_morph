@@ -39,6 +39,38 @@ pub async fn file(State(state): State<AppState>, headers: HeaderMap, Path(name):
     super::builds::serve_apk(&state, artifact).await
 }
 
+/// `/repo/icons*/<name>`: an app icon. F-Droid clients ask `icons/` or a
+/// density folder (`icons-640/`); all get the same picture.
+pub async fn icon(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((folder, name)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    if !folder.starts_with("icons") {
+        return Err(ApiError::NotFound);
+    }
+    let index = repo_index(&state, &headers).await?;
+    let bytes = index.icon(&name).ok_or(ApiError::NotFound)?;
+    let ty = if name.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/png"
+    };
+    // The name carries the icon's hash, so it never changes.
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(ty)),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 /// The repo's indexes for the address the request came in on.
 async fn repo_index(state: &AppState, headers: &HeaderMap) -> ApiResult<Arc<RepoIndex>> {
     repo::index(state, &repo::address(state, headers)).await

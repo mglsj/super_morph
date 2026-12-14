@@ -14,6 +14,7 @@ use crate::{
     github::{GitHub, ReleaseClient},
     metadata::BundleMetadata,
     morphe::{DesktopJar, JavaPatchTool, PatchTool},
+    secrets::{self, Secrets},
     storage::Storage,
     stores::{AppStores, HttpStores},
 };
@@ -39,6 +40,9 @@ pub struct AppState {
     pub builds: Arc<crate::builds::Builds>,
     pub checks: Arc<crate::automation::Checks>,
     pub repo: Arc<crate::repo::Repo>,
+    pub secrets: Arc<Secrets>,
+    /// The morphe-desktop jars (also what the Java tool runs).
+    pub desktop: Arc<DesktopJar>,
 }
 
 impl AppState {
@@ -46,18 +50,11 @@ impl AppState {
     pub async fn init(config: Config) -> anyhow::Result<Self> {
         let db = open_db(&config).await?;
         let github: Arc<dyn ReleaseClient> = Arc::new(GitHub::new(config.github_token.clone())?);
-        let desktop = Arc::new(DesktopJar::new(
-            db.clone(),
-            github.clone(),
-            config.tools_dir(),
-            config.desktop_jar.clone(),
-        ));
+        let desktop = desktop_jar(&config, &db, &github);
         let patch_tool = Arc::new(JavaPatchTool {
             java: config.java_bin.clone(),
             helper_jar: config.helper_jar.clone(),
-            desktop,
-            memory: config.java_memory.clone(),
-            timeout: config.build_timeout,
+            desktop: desktop.clone(),
         });
         let stores = Arc::new(HttpStores::new()?);
         Self::build(
@@ -68,7 +65,9 @@ impl AppState {
                 patch_tool,
                 stores,
             },
+            desktop,
         )
+        .await
     }
 
     /// Starts the build worker. Call once.
@@ -84,11 +83,22 @@ impl AppState {
     /// Setup with the given external services (used by tests).
     pub async fn init_with(config: Config, services: Services) -> anyhow::Result<Self> {
         let db = open_db(&config).await?;
-        Self::build(config, db, services)
+        let desktop = desktop_jar(&config, &db, &services.github);
+        Self::build(config, db, services, desktop).await
     }
 
-    fn build(config: Config, db: SqlitePool, services: Services) -> anyhow::Result<Self> {
-        let storage = Storage::local(&config.files_dir())?;
+    async fn build(
+        config: Config,
+        db: SqlitePool,
+        services: Services,
+        desktop: Arc<DesktopJar>,
+    ) -> anyhow::Result<Self> {
+        let storage = match &config.s3 {
+            Some(s3) => Storage::s3(s3)?,
+            None => Storage::local(&config.files_dir())?,
+        };
+        let secrets = Secrets::load(config.secret_key.as_deref(), &config.data_dir)?;
+        secrets::encrypt_stored(&db, &secrets).await?;
         std::fs::create_dir_all(config.tmp_dir())?;
         Ok(Self {
             db,
@@ -100,8 +110,19 @@ impl AppState {
             builds: Default::default(),
             checks: Default::default(),
             repo: Default::default(),
+            secrets: Arc::new(secrets),
+            desktop,
         })
     }
+}
+
+fn desktop_jar(config: &Config, db: &SqlitePool, github: &Arc<dyn ReleaseClient>) -> Arc<DesktopJar> {
+    Arc::new(DesktopJar::new(
+        db.clone(),
+        github.clone(),
+        config.tools_dir(),
+        config.desktop_jar.clone(),
+    ))
 }
 
 /// Creates the data directory, then opens and migrates the database.

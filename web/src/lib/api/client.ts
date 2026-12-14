@@ -5,12 +5,16 @@ import type { AppView } from './gen/AppView.js';
 import type { Automation } from './gen/Automation.js';
 import type { AvailablePackage } from './gen/AvailablePackage.js';
 import type { BuildFilter } from './gen/BuildFilter.js';
+import type { BuildSettings } from './gen/BuildSettings.js';
 import type { BuildView } from './gen/BuildView.js';
 import type { BundleView } from './gen/BundleView.js';
 import type { CheckReport } from './gen/CheckReport.js';
 import type { Credentials } from './gen/Credentials.js';
+import type { DesktopStatus } from './gen/DesktopStatus.js';
 import type { Download } from './gen/Download.js';
+import type { KeystoreSecret } from './gen/KeystoreSecret.js';
 import type { KeystoreStatus } from './gen/KeystoreStatus.js';
+import type { KeystoreView } from './gen/KeystoreView.js';
 import type { Me } from './gen/Me.js';
 import type { NewApp } from './gen/NewApp.js';
 import type { NewProfile } from './gen/NewProfile.js';
@@ -120,9 +124,33 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	cancelBuild: (id: number) => request<BuildView>(fetchFn, 'POST', `/builds/${id}/cancel`),
 	deleteBuild: (id: number) => request<OkResponse>(fetchFn, 'DELETE', `/builds/${id}`),
 	keystore: () => request<KeystoreStatus>(fetchFn, 'GET', '/keystore'),
+	keystoreSecret: (purpose: KeyPurpose) => request<KeystoreSecret>(fetchFn, 'GET', `/keystore/${purpose}/secret`),
+	/** Form fields: `file`, `password`, optionally `alias` and `key_password`. */
+	uploadKeystore: (purpose: KeyPurpose, form: FormData) =>
+		request<KeystoreView>(fetchFn, 'PUT', `/keystore/${purpose}`, form),
+
+	desktop: () => request<DesktopStatus>(fetchFn, 'GET', '/tools/desktop'),
+	updateDesktop: () => request<DesktopStatus>(fetchFn, 'POST', '/tools/desktop/update'),
+	activateDesktop: (version: string) =>
+		request<DesktopStatus>(fetchFn, 'POST', '/tools/desktop/activate', { version }),
+
+	/** Form fields: `file` and `passphrase`. Only before setup. */
+	restore: (form: FormData) => request<OkResponse>(fetchFn, 'POST', '/setup/restore', form),
+	/** The backup zip, encrypted with `passphrase`. */
+	backup: async (passphrase: string) => {
+		const res = await fetchFn('/api/backup', {
+			method: 'POST',
+			headers: { [CSRF_HEADER]: '1', 'content-type': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({ passphrase })
+		});
+		if (!res.ok) throw failure(res.status, res.statusText, await res.json().catch(() => null));
+		return res.blob();
+	},
 
 	settings: () => request<SettingsView>(fetchFn, 'GET', '/settings'),
 	setAutomation: (a: Automation) => request<SettingsView>(fetchFn, 'PUT', '/settings/automation', a),
+	setBuildSettings: (b: BuildSettings) => request<SettingsView>(fetchFn, 'PUT', '/settings/builds', b),
 	setPlay: (p: PlaySignIn) => request<SettingsView>(fetchFn, 'PUT', '/settings/play', p),
 	removePlay: () => request<SettingsView>(fetchFn, 'DELETE', '/settings/play'),
 	check: () => request<CheckReport>(fetchFn, 'POST', '/check'),
@@ -165,6 +193,19 @@ export function uploadApk(appId: number, file: File, onProgress: (p: number) => 
 		form.append('file', file);
 		xhr.send(form);
 	});
+}
+
+/** What a signing key signs: patched APKs, or the F-Droid repo index. */
+export type KeyPurpose = 'apk' | 'fdroid';
+
+/** Saves `blob` as a download named `name`. */
+export function saveFile(blob: Blob, name: string) {
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = name;
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Message for a caught error. */

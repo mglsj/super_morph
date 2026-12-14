@@ -7,6 +7,11 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
+	import BuildSettingsCard from '#lib/components/settings/build-settings-card.svelte';
+	import DesktopCard from '#lib/components/settings/desktop-card.svelte';
+	import KeysCard from '#lib/components/settings/keys-card.svelte';
+	import BackupCard from '#lib/components/settings/backup-card.svelte';
+	import type { KeystoreStatus } from '#lib/api/gen/KeystoreStatus.js';
 	import { api } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
 	import { plural, timeAgo } from '#lib/format.js';
@@ -22,8 +27,10 @@
 	let settings = $state<SettingsView>() as SettingsView;
 	let automation = $state<Automation>() as Automation;
 	let repo = $state<RepoSettings>() as RepoSettings;
+	let keystore = $state<KeystoreStatus>() as KeystoreStatus;
 	$effect.pre(() => {
 		settings = data.settings;
+		keystore = data.keystore;
 		automation = { ...data.settings.automation };
 		repo = { ...data.settings.repo };
 	});
@@ -99,7 +106,9 @@
 <div class="mx-auto grid max-w-3xl gap-6">
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
-		<p class="text-muted-foreground text-sm">Update checks, the Google Play account and the F-Droid repo.</p>
+		<p class="text-muted-foreground text-sm">
+			Update checks, builds, the Google Play account, the F-Droid repo, signing keys and backups.
+		</p>
 	</div>
 
 	<Card.Root>
@@ -171,6 +180,8 @@
 			{/if}
 		</Card.Footer>
 	</Card.Root>
+
+	<BuildSettingsCard saved={settings.builds} />
 
 	<Card.Root>
 		<Card.Header>
@@ -262,6 +273,16 @@
 			</form>
 		</Card.Content>
 	</Card.Root>
+
+	<KeysCard bind:keystore />
+
+	<BackupCard
+		onbackup={async () => {
+			keystore = await api().keystore();
+		}}
+	/>
+
+	<DesktopCard />
 </div>
 
 <ConfirmDialog

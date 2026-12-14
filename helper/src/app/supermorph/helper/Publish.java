@@ -16,11 +16,18 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.cert.X509Certificate;
 import java.security.cert.CertificateFactory;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,10 +47,10 @@ final class Publish {
     /**
      * Sets the version code of an unsigned APK (when {@code versionCode} is
      * not null), signs it as morphe-desktop would, and describes the result.
+     * The app icon, if it has a PNG or WebP one, is written next to {@code out}
+     * and named in {@code icon}.
      */
-    static Map<String, Object> finish(File in, File out, Integer versionCode, File keystore, String alias, String password)
-            throws Exception {
-        requirePassword(password);
+    static Map<String, Object> finish(File in, File out, Integer versionCode, Keys keys) throws Exception {
         File copy = new File(out.getAbsoluteFile().getParentFile(), "versioned-" + in.getName());
         try {
             File source = in;
@@ -65,7 +72,8 @@ final class Publish {
                 }
                 source = copy;
             }
-            ApkUtils.INSTANCE.signApk(source, out, alias, new ApkUtils.KeyStoreDetails(keystore, password, alias, password));
+            ApkUtils.INSTANCE.signApk(
+                    source, out, keys.alias, new ApkUtils.KeyStoreDetails(keys.keystore, keys.password, keys.alias, keys.keyPassword));
         } finally {
             copy.delete();
         }
@@ -73,6 +81,14 @@ final class Publish {
         if (versionCode != null && !versionCode.equals(info.get("versionCode"))) {
             throw new IllegalStateException("the version code was not changed");
         }
+        String icon = null;
+        try {
+            icon = Icons.extract(out, manifest(out), out.getAbsoluteFile().getParentFile(), out.getName() + ".icon");
+        } catch (Exception e) {
+            // The repo shows a default icon; not a reason to fail the build.
+            System.err.println("no app icon: " + e);
+        }
+        info.put("icon", icon);
         return info;
     }
 
@@ -105,14 +121,8 @@ final class Publish {
      * Writes a jar holding {@code file} as {@code entryName}, signed with the
      * keystore's key (JAR signing, SHA-256), as F-Droid clients verify.
      */
-    static Map<String, Object> signJar(File file, String entryName, File out, File keystore, String alias, String password)
-            throws Exception {
-        requirePassword(password);
-        KeyStore ks;
-        try (InputStream is = new FileInputStream(keystore)) {
-            ks = ApkSigner.INSTANCE.readKeyStore(is, password);
-        }
-        ApkSigner.PrivateKeyCertificatePair pair = ApkSigner.INSTANCE.readPrivateKeyCertificatePair(ks, alias, password);
+    static Map<String, Object> signJar(File file, String entryName, File out, Keys keys) throws Exception {
+        ApkSigner.PrivateKeyCertificatePair pair = keys.pair();
 
         File unsigned = new File(out.getAbsoluteFile().getParentFile(), "unsigned-" + out.getName());
         try {
@@ -141,8 +151,83 @@ final class Publish {
         return root;
     }
 
-    private static void requirePassword(String password) {
-        if (password == null || password.isEmpty()) throw new IllegalArgumentException("SUPERMORPH_KEYSTORE_PASSWORD is not set");
+/** A key in a keystore, and the passwords that open them. */
+    record Keys(File keystore, String alias, String password, String keyPassword) {
+        /** From the environment: SUPERMORPH_KEYSTORE_PASSWORD, and SUPERMORPH_KEY_PASSWORD when the key's differs. */
+        static Keys fromEnv(File keystore, String alias) {
+            String password = System.getenv("SUPERMORPH_KEYSTORE_PASSWORD");
+            if (password == null || password.isEmpty()) throw new IllegalArgumentException("SUPERMORPH_KEYSTORE_PASSWORD is not set");
+            String keyPassword = System.getenv("SUPERMORPH_KEY_PASSWORD");
+            return new Keys(keystore, alias, password, keyPassword == null || keyPassword.isEmpty() ? password : keyPassword);
+        }
+
+        KeyStore load() throws Exception {
+            if (!keystore.isFile()) throw new IllegalArgumentException("not a file: " + keystore);
+            try (InputStream is = new FileInputStream(keystore)) {
+                return ApkSigner.INSTANCE.readKeyStore(is, password);
+            } catch (java.io.IOException e) {
+                throw new IllegalArgumentException("can't open the keystore: wrong password or not a PKCS12, JKS or BKS keystore");
+            }
+        }
+
+        ApkSigner.PrivateKeyCertificatePair pair() throws Exception {
+            return pair(load());
+        }
+
+        ApkSigner.PrivateKeyCertificatePair pair(KeyStore ks) throws Exception {
+            try {
+                return ApkSigner.INSTANCE.readPrivateKeyCertificatePair(ks, alias, keyPassword);
+            } catch (Exception e) {
+                // Kotlin code: the checked exception isn't declared.
+                if (e instanceof java.security.UnrecoverableKeyException) {
+                    throw new IllegalArgumentException("wrong password for the key " + alias);
+                }
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * Checks a keystore can sign: opens it, finds the key ({@code alias},
+     * or its only key when null), and signs and verifies a test message.
+     */
+    static Map<String, Object> checkKeystore(File keystore, String alias, String password, String keyPassword) throws Exception {
+        KeyStore ks = new Keys(keystore, "", password, keyPassword).load();
+        if (alias == null) {
+            List<String> keys = new ArrayList<>();
+            for (String a : Collections.list(ks.aliases())) if (ks.isKeyEntry(a)) keys.add(a);
+            if (keys.size() != 1) {
+                throw new IllegalArgumentException("the keystore has " + keys.size() + " keys (" + String.join(", ", keys) + "); name the alias");
+            }
+            alias = keys.get(0);
+        } else if (!ks.isKeyEntry(alias)) {
+            throw new IllegalArgumentException("the keystore has no key named " + alias);
+        }
+        ApkSigner.PrivateKeyCertificatePair pair = new Keys(keystore, alias, password, keyPassword).pair(ks);
+        PrivateKey key = pair.getPrivateKey();
+        X509Certificate cert = pair.getCertificate();
+        String algorithm = switch (key.getAlgorithm()) {
+            case "RSA" -> "SHA256withRSA";
+            case "EC" -> "SHA256withECDSA";
+            case "DSA" -> "SHA256withDSA";
+            default -> throw new IllegalArgumentException("unsupported key type " + key.getAlgorithm());
+        };
+        byte[] message = "SuperMorph".getBytes(StandardCharsets.UTF_8);
+        Signature signer = Signature.getInstance(algorithm);
+        signer.initSign(key);
+        signer.update(message);
+        byte[] signature = signer.sign();
+        Signature verifier = Signature.getInstance(algorithm);
+        verifier.initVerify(cert.getPublicKey());
+        verifier.update(message);
+        if (!verifier.verify(signature)) throw new IllegalArgumentException("the key does not match its certificate");
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("schema", Main.SCHEMA);
+        root.put("alias", alias);
+        root.put("certificateSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())));
+        root.put("subject", cert.getSubjectX500Principal().getName());
+        root.put("notAfter", cert.getNotAfter().getTime() / 1000);
+        return root;
     }
 
     private static AndroidManifestBlock manifest(File apk) throws Exception {

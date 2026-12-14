@@ -1,0 +1,287 @@
+//! Backups: the database plus the files it can't do without (keystores,
+//! option uploads, patch bundles), in a zip encrypted with a passphrase
+//! (AES-256). APKs, builds' files and logs are left out: they are large and
+//! can be made again. Secrets are stored decrypted inside (the passphrase
+//! protects them), so a backup restores on a server with another
+//! `SECRET_KEY`. Restored from the setup page, before an admin exists.
+
+use std::{
+    io::{Read, Seek, Write},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use sqlx::{
+    AssertSqlSafe, Connection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
+
+use crate::{
+    AppState, auth,
+    builds::BuildStatus,
+    error::{ApiError, ApiResult},
+    repo, secrets,
+};
+
+const MANIFEST: &str = "supermorph-backup.json";
+const DB_ENTRY: &str = "supermorph.db";
+const FILES: &str = "files/";
+const FORMAT: u32 = 1;
+/// Largest backup accepted for restoring.
+pub const MAX_BACKUP_BYTES: usize = 2 << 30;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Manifest {
+    format: u32,
+    created_at: i64,
+    server_version: String,
+}
+
+/// Serializes restores.
+static RESTORING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn check_passphrase(p: &str) -> ApiResult<()> {
+    if p.chars().count() < 8 {
+        return Err(ApiError::BadRequest(
+            "the passphrase needs at least 8 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
+    let options = SqliteConnectOptions::from_str("sqlite:")?
+        .filename(path)
+        .foreign_keys(false);
+    Ok(SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?)
+}
+
+/// Makes a backup, encrypted with `passphrase`. Marks the keystores backed up.
+pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<Vec<u8>> {
+    check_passphrase(passphrase)?;
+    let dir = tempfile::tempdir_in(state.config.tmp_dir()).context("making a temporary directory")?;
+    let db_path = dir.path().join(DB_ENTRY);
+    sqlx::query("VACUUM INTO ?")
+        .bind(db_path.to_string_lossy().into_owned())
+        .execute(&state.db)
+        .await?;
+    let copy = open(&db_path).await?;
+    sqlx::query("DELETE FROM session").execute(&copy).await?;
+    secrets::decrypt_stored(&copy, &state.secrets).await?;
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT file_key FROM keystore UNION SELECT file_key FROM option_file UNION SELECT file_key FROM bundle",
+    )
+    .fetch_all(&copy)
+    .await?;
+    copy.close().await;
+
+    let mut files = Vec::new();
+    for (i, key) in keys.into_iter().enumerate() {
+        let path = dir.path().join(format!("file{i}"));
+        match state.storage.get_to_file(&key, &path).await {
+            Ok(()) => files.push((key, path)),
+            // A file already missing can't be backed up; the rest still can.
+            Err(e) => tracing::warn!(error = ?e, key, "left a missing file out of the backup"),
+        }
+    }
+    let manifest = Manifest {
+        format: FORMAT,
+        created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+        server_version: env!("CARGO_PKG_VERSION").into(),
+    };
+    let passphrase = passphrase.to_string();
+    let bytes = tokio::task::spawn_blocking(move || write_zip(&manifest, &db_path, &files, &passphrase))
+        .await
+        .context("writing the backup")??;
+    sqlx::query("UPDATE keystore SET backed_up_at = unixepoch()")
+        .execute(&state.db)
+        .await?;
+    Ok(bytes)
+}
+
+fn write_zip(manifest: &Manifest, db: &Path, files: &[(String, PathBuf)], passphrase: &str) -> anyhow::Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true)
+        .with_aes_encryption(AesMode::Aes256, passphrase);
+    zip.start_file(MANIFEST, options)?;
+    zip.write_all(&serde_json::to_vec_pretty(manifest)?)?;
+    zip.start_file(DB_ENTRY, options)?;
+    std::io::copy(&mut std::fs::File::open(db)?, &mut zip)?;
+    for (key, path) in files {
+        zip.start_file(format!("{FILES}{key}"), options)?;
+        std::io::copy(&mut std::fs::File::open(path)?, &mut zip)?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+/// What the zip held, unpacked into a directory.
+struct Unpacked {
+    db: PathBuf,
+    files: Vec<(String, PathBuf)>,
+}
+
+fn unpack(zip: &Path, passphrase: &str, dir: &Path) -> ApiResult<Unpacked> {
+    let not_backup = || ApiError::BadRequest("this is not a SuperMorph backup".into());
+    let file = std::fs::File::open(zip).context("opening the backup")?;
+    let mut archive = ZipArchive::new(file).map_err(|_| not_backup())?;
+    let manifest: Manifest = {
+        let mut entry = archive
+            .by_name_decrypt(MANIFEST, passphrase.as_bytes())
+            .map_err(|e| match e {
+                ZipError::InvalidPassword => ApiError::BadRequest("wrong passphrase".into()),
+                _ => not_backup(),
+            })?;
+        let mut text = String::new();
+        entry.read_to_string(&mut text).map_err(|_| not_backup())?;
+        serde_json::from_str(&text).map_err(|_| not_backup())?
+    };
+    if manifest.format != FORMAT {
+        return Err(ApiError::BadRequest(format!(
+            "the backup's format ({}) is not one this server reads",
+            manifest.format
+        )));
+    }
+    let db = dir.join(DB_ENTRY);
+    extract(&mut archive, DB_ENTRY, passphrase, &db)?;
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.into_owned()))
+        .filter(|n| n.starts_with(FILES))
+        .collect();
+    let mut files = Vec::new();
+    for (i, name) in names.into_iter().enumerate() {
+        let key = &name[FILES.len()..];
+        if key.is_empty() || key.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            return Err(not_backup());
+        }
+        let path = dir.join(format!("file{i}"));
+        extract(&mut archive, &name, passphrase, &path)?;
+        files.push((key.to_string(), path));
+    }
+    Ok(Unpacked { db, files })
+}
+
+fn extract<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str, passphrase: &str, dest: &Path) -> ApiResult<()> {
+    let mut entry = archive
+        .by_name_decrypt(name, passphrase.as_bytes())
+        .map_err(|e| ApiError::BadRequest(format!("the backup is damaged ({name}: {e})")))?;
+    let mut out = std::fs::File::create(dest).context("unpacking the backup")?;
+    std::io::copy(&mut entry, &mut out)
+        .map_err(|e| ApiError::BadRequest(format!("the backup is damaged ({name}: {e})")))?;
+    Ok(())
+}
+
+/// Replaces everything with the backup in the zip at `zip`. Only before
+/// setup: the backup brings its own admin.
+pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResult<()> {
+    let _restoring = RESTORING.lock().await;
+    if auth::admin_exists(&state.db).await? {
+        return Err(ApiError::Conflict("a backup can only be restored before setup"));
+    }
+    let dir = tempfile::tempdir_in(state.config.tmp_dir()).context("making a temporary directory")?;
+    let (zip, passphrase, path) = (zip.to_path_buf(), passphrase.to_string(), dir.path().to_path_buf());
+    let unpacked = tokio::task::spawn_blocking(move || unpack(&zip, &passphrase, &path))
+        .await
+        .context("reading the backup")??;
+
+    // Bring the copy up to this server's schema, and seal its secrets with this server's key.
+    let copy = open(&unpacked.db).await?;
+    sqlx::migrate!("./migrations").run(&copy).await.map_err(|e| {
+        ApiError::BadRequest(format!(
+            "the backup's database can't be used (made by a newer SuperMorph?): {e}"
+        ))
+    })?;
+    if auth::admin_exists(&copy).await? {
+        secrets::encrypt_stored(&copy, &state.secrets).await?;
+    } else {
+        return Err(ApiError::BadRequest("the backup has no admin account".into()));
+    }
+    copy.close().await;
+
+    for (key, path) in &unpacked.files {
+        state.storage.put_file(key, path).await?;
+    }
+    copy_tables(&state.db, &unpacked.db).await?;
+    tidy_after_restore(state).await?;
+    repo::forget(state).await;
+    state.bundle_cache.lock().unwrap().clear();
+    state.builds.wake.notify_one();
+    tracing::info!(files = unpacked.files.len(), "restored a backup");
+    Ok(())
+}
+
+/// Replaces every table's rows (but sessions and migrations) with the backup's.
+async fn copy_tables(db: &SqlitePool, backup: &Path) -> anyhow::Result<()> {
+    let mut conn = db.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut *conn).await?;
+    let result: anyhow::Result<()> = async {
+        sqlx::query("ATTACH DATABASE ? AS backup")
+            .bind(backup.to_string_lossy().into_owned())
+            .execute(&mut *conn)
+            .await?;
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_sqlx_migrations', 'session')",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut tx = conn.begin().await?;
+        for t in &tables {
+            // Table names from sqlite_master, not from the backup's user.
+            sqlx::query(AssertSqlSafe(format!("DELETE FROM main.\"{t}\"")))
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO main.\"{t}\" SELECT * FROM backup.\"{t}\""
+            )))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    sqlx::query("DETACH DATABASE backup").execute(&mut *conn).await.ok();
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await?;
+    result
+}
+
+/// Forgets what the backup didn't bring: APKs and build files, tool jars
+/// of another machine. Build records stay (their version codes keep new
+/// builds updates on phones); the next check rebuilds what is enabled.
+async fn tidy_after_restore(state: &AppState) -> anyhow::Result<()> {
+    let db = &state.db;
+    sqlx::query(
+        "UPDATE build SET status = ?, error = 'not finished when the backup was made', finished_at = unixepoch()
+         WHERE status IN (?, ?)",
+    )
+    .bind(BuildStatus::Failed)
+    .bind(BuildStatus::Queued)
+    .bind(BuildStatus::Running)
+    .execute(db)
+    .await?;
+    sqlx::query("UPDATE build SET artifact_key = NULL, log_key = NULL, icon_key = NULL, fingerprint = NULL")
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM apk_file").execute(db).await?;
+    let tools: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM tool_version")
+        .fetch_all(db)
+        .await?;
+    for (id, path) in tools {
+        if !Path::new(&path).is_file() {
+            sqlx::query("DELETE FROM tool_version WHERE id = ?")
+                .bind(id)
+                .execute(db)
+                .await?;
+        }
+    }
+    Ok(())
+}

@@ -124,7 +124,7 @@ pub async fn check(state: &AppState) -> ApiResult<CheckReport> {
 /// Returns what went wrong, also recorded on the app.
 pub async fn check_app(state: &AppState, app_id: i64) -> ApiResult<Option<String>> {
     let app = apps::load(&state.db, app_id).await?;
-    let play = settings::play_account(&state.db).await?;
+    let play = settings::play_account(&state.db, &state.secrets).await?;
     let mut errors = Vec::new();
     for &store in app.apk_source.stores() {
         if store == Store::Play && play.is_none() {

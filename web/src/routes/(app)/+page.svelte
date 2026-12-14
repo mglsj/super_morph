@@ -43,7 +43,7 @@
 			<Card.Title class="flex items-center gap-2"><KeyRound class="size-4" /> Signing key</Card.Title>
 			<Card.Description>
 				Every patched APK is signed with this key. Android only installs updates signed with the same key, so
-				keep the data directory backed up. Export arrives in step 7.
+				keep a copy of it.
 			</Card.Description>
 		</Card.Header>
 		<Card.Content class="text-sm">
@@ -52,6 +52,12 @@
 					Alias {data.keystore.apk.alias}, created {timeAgo(data.keystore.apk.created_at)}
 				</div>
 				<div class="mt-1 font-mono text-xs break-all">SHA-256 {data.keystore.apk.certificate_sha256}</div>
+				{#if data.keystore.apk.backed_up_at === null}
+					<p class="text-destructive mt-3">
+						Not backed up yet. If this server's data is lost, phones can't update the apps.
+						<a class="underline" href="/settings#keys">Download it or make a backup</a>.
+					</p>
+				{/if}
 			{:else}
 				<p class="text-muted-foreground">Created by the first build.</p>
 			{/if}

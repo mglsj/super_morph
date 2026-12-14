@@ -1,10 +1,15 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::Context;
-use object_store::{ObjectStore, ObjectStoreExt, PutPayload, local::LocalFileSystem, path::Path as StorePath};
+use object_store::{
+    ObjectStore, ObjectStoreExt, PutPayload, aws::AmazonS3Builder, local::LocalFileSystem, path::Path as StorePath,
+    prefix::PrefixStore,
+};
 
-/// Blob storage for APKs, bundles, option files and logs. Local disk for
-/// now; an S3 backend plugs in here later.
+use crate::config::S3Config;
+
+/// Blob storage for APKs, bundles, option files and logs: local disk, or
+/// an S3 bucket.
 #[derive(Clone)]
 pub struct Storage {
     pub store: Arc<dyn ObjectStore>,
@@ -31,6 +36,24 @@ impl Storage {
         std::fs::create_dir_all(dir)?;
         let fs = LocalFileSystem::new_with_prefix(dir)?.with_automatic_cleanup(true);
         Ok(Self { store: Arc::new(fs) })
+    }
+
+    pub fn s3(c: &S3Config) -> anyhow::Result<Self> {
+        let mut b = AmazonS3Builder::new()
+            .with_bucket_name(&c.bucket)
+            .with_region(&c.region);
+        if let Some(e) = &c.endpoint {
+            b = b.with_endpoint(e).with_allow_http(e.starts_with("http://"));
+        }
+        if let (Some(id), Some(secret)) = (&c.access_key_id, &c.secret_access_key) {
+            b = b.with_access_key_id(id).with_secret_access_key(secret);
+        }
+        let s3 = b.build().context("configuring S3 storage")?;
+        let store: Arc<dyn ObjectStore> = match c.prefix.as_deref().map(|p| p.trim_matches('/')) {
+            Some(p) if !p.is_empty() => Arc::new(PrefixStore::new(s3, p)),
+            _ => Arc::new(s3),
+        };
+        Ok(Self { store })
     }
 
     fn parse_key(key: &str) -> anyhow::Result<StorePath> {

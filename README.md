@@ -2,7 +2,21 @@
 
 Self-hosted server that downloads Android apps, patches them with [Morphe](https://github.com/MorpheApp), and serves the results to your devices. See [docs/PLAN.md](docs/PLAN.md) for the full design.
 
-**Status:** build step 6: patch sources, apps with build profiles and a full patch selector, builds with live logs, and a public download page at `/downloads`. APKs are uploaded, or downloaded from Google Play (latest version) or APKPure (older versions). Every few hours the server checks for new patch releases and app versions and rebuilds what changed. Phones get the builds as updates through a signed F-Droid repo or Obtainium.
+**Status:** all 7 build steps done: patch sources, apps with build profiles and a full patch selector, builds with live logs, and a public download page at `/downloads`. APKs are uploaded, or downloaded from Google Play (latest version) or APKPure (older versions). Every few hours the server checks for new patch releases and app versions and rebuilds what changed. Phones get the builds as updates through a signed F-Droid repo or Obtainium. Secrets are encrypted, signing keys can be uploaded and exported, the whole setup can be backed up and restored, and it runs in Docker.
+
+## Running with Docker
+
+```sh
+docker compose -f docker/compose.yaml up -d
+```
+
+Then open `http://<server>:8080` and create the admin account, or restore a backup. Data lives in the `data` volume. Set `BASE_URL` to the address phones use (see the compose file for the other settings). Images for amd64 and arm64 are built by CI (`.github/workflows/ci.yml`) and pushed to GHCR.
+
+## Backups and keys
+
+Settings → **Signing keys**: download each keystore and see its passwords, or replace it with your own (PKCS12, JKS or BKS). Replacing the APK key stops installed apps from updating; replacing the repo key changes the fingerprint phones pinned. The dashboard says when the APK key hasn't been backed up.
+
+Settings → **Backup** downloads a zip encrypted with your passphrase: database, keystores, patch bundles and option uploads (no APKs; they are downloaded and built again). Restore it from the setup page of a new server. Passwords in the database are encrypted with `SECRET_KEY`, or with `DATA_DIR/secret.key` when unset; keep that file with the data if you copy the data directory instead.
 
 ## APK sources
 
@@ -22,7 +36,9 @@ The Downloads page (`/downloads`, public) lists the latest build of each profile
 - **Obtainium**: "Add to Obtainium" per app, or the import file at `/obtainium.json`. Apps are followed through the F-Droid repo by version code.
 - **Version codes.** A patched APK keeps the original app's version code, so a rebuild with new patches would look like the installed app. SuperMorph gives each build a version code above every earlier build of the app (1.0 code 100, rebuilt: 101, 102, …; a release whose own code is higher keeps it) and signs the APK after, so app stores offer every rebuild as an update.
 
-The repo's address comes from `BASE_URL` when set, otherwise from the address the page was opened with. Name and description are on the Settings page.
+The repo's address comes from `BASE_URL` when set, otherwise from the address the page was opened with. Name and description are on the Settings page. App icons are taken from the built APKs.
+
+Old builds are pruned after each build: Settings → Builds sets how many are kept per profile (default 5; the latest successful build and the repo's builds always stay). morphe-desktop is updated, or switched back to an earlier version, under Settings too.
 
 ## Development
 
@@ -52,11 +68,15 @@ To serve the built UI from the Rust server: `cd web && pnpm build`, then run the
 | `BASE_URL` | – | Public URL; `https://` turns on secure cookies |
 | `WEB_DIR` | `web/build` | Built SvelteKit app |
 | `JAVA_BIN` | `java` | Java 21+ executable (OpenJDK build) |
-| `JAVA_MEMORY` | `2g` | Java heap for a build (`-Xmx`) |
-| `BUILD_TIMEOUT_MINUTES` | `30` | A build running longer is stopped |
+| `JAVA_MEMORY` | `2g` | Java heap for a build (`-Xmx`), until changed in Settings |
+| `BUILD_TIMEOUT_MINUTES` | `30` | A build running longer is stopped, until changed in Settings |
 | `KEYSTORE_PASSWORD` | random | Password of the signing keystore the first build creates |
+| `SECRET_KEY` | `DATA_DIR/secret.key` | Encrypts passwords and tokens in the database |
+| `S3_BUCKET` | – | Store files in this S3 bucket instead of `DATA_DIR/files` |
+| `S3_REGION` / `S3_ENDPOINT` | `us-east-1` / – | Region, and the endpoint of S3-compatible stores (MinIO, R2) |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` / `S3_PREFIX` | – | Credentials, and a key prefix in the bucket |
 | `HELPER_JAR` | `helper/build/supermorph-helper.jar` | Metadata helper |
-| `MORPHE_DESKTOP_JAR` | – | Use this morphe-desktop jar instead of downloading the latest release |
+| `MORPHE_DESKTOP_JAR` | – | Use this morphe-desktop jar instead of the ones installed from Settings |
 | `GITHUB_TOKEN` | – | Avoids GitHub's 60 requests/hour anonymous limit |
 | `ADMIN_USERNAME` | `admin` | Initial admin (only used when no admin exists) |
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | – | Initial admin password (only used when no admin exists) |

@@ -2,11 +2,14 @@
 
 pub mod apps;
 pub mod auth;
+pub mod backup;
 pub mod builds;
+pub mod keystores;
 pub mod profiles;
 pub mod repo;
 pub mod settings;
 pub mod sources;
+pub mod tools;
 
 use axum::{
     Router,
@@ -34,6 +37,14 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/setup/status", get(auth::setup_status))
         .route("/setup", post(auth::setup))
+        .route(
+            "/setup/restore",
+            post(backup::restore).layer(DefaultBodyLimit::max(crate::backup::MAX_BACKUP_BYTES)),
+        )
+        .route("/backup", post(backup::export))
+        .route("/tools/desktop", get(tools::desktop))
+        .route("/tools/desktop/update", post(tools::update_desktop))
+        .route("/tools/desktop/activate", post(tools::activate_desktop))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
@@ -54,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .route("/apps/{id}/check", post(apps::check_app))
         .route("/settings", get(settings::get))
         .route("/settings/automation", put(settings::set_automation))
+        .route("/settings/builds", put(settings::set_builds))
         .route("/settings/play", put(settings::set_play).delete(settings::delete_play))
         .route("/check", post(settings::check))
         .route(
@@ -85,7 +97,13 @@ pub fn router() -> Router<AppState> {
         .route("/builds/{id}/rebuild", post(builds::rebuild))
         .route("/builds/{id}/cancel", post(builds::cancel))
         .route("/events", get(builds::events))
-        .route("/keystore", get(builds::keystore))
+        .route("/keystore", get(keystores::status))
+        .route(
+            "/keystore/{purpose}",
+            put(keystores::upload).layer(DefaultBodyLimit::max(crate::signing::MAX_KEYSTORE_BYTES + 64 * 1024)),
+        )
+        .route("/keystore/{purpose}/file", get(keystores::file))
+        .route("/keystore/{purpose}/secret", get(keystores::secret))
         .route("/public/downloads", get(builds::downloads))
         .route("/public/repo", get(repo::info))
         .route("/settings/repo", put(repo::set_settings))

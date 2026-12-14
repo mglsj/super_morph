@@ -20,6 +20,11 @@
 
 	/** The repo entry a download's build is listed under, if any. */
 	const repoApp = (buildId: number) => data.repo?.apps.find((a) => a.build_ids.includes(buildId));
+	/** The app icon the repo has for these builds, if any. */
+	const iconOf = (builds: { build_id: number }[]) => {
+		const icon = builds.map((d) => repoApp(d.build_id)).find((a) => a?.icon)?.icon;
+		return icon ? `/repo/icons/${icon}` : null;
+	};
 
 	/** `AB12 CD34 …`, as F-Droid shows fingerprints. */
 	const grouped = (hex: string) => hex.match(/.{1,4}/g)?.join(' ') ?? hex;
@@ -95,7 +100,7 @@
 		{@const app = builds[0]}
 		<Card.Root>
 			<Card.Header class="flex items-center gap-3">
-				<AppIcon name={app.app_name} color={app.icon_color} class="size-10" />
+				<AppIcon name={app.app_name} color={app.icon_color} src={iconOf(builds)} class="size-10" />
 				<div>
 					<Card.Title>{app.app_name}</Card.Title>
 					<Card.Description class="font-mono text-xs">{app.package_name}</Card.Description>

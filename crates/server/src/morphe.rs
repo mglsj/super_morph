@@ -61,6 +61,10 @@ pub struct BuiltApk {
     pub nativecode: Vec<String>,
     /// SHA-256 (hex) of the signing certificates.
     pub signers: Vec<String>,
+    /// The app icon the helper wrote next to the APK (a file name), if any.
+    /// Stored separately, so not kept in the build record.
+    #[serde(default, skip_serializing)]
+    pub icon: Option<String>,
 }
 
 /// A newly created signing keystore.
@@ -70,12 +74,33 @@ pub struct NewKeystore {
     pub certificate_sha256: String,
 }
 
+/// A keystore that was checked to sign.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedKeystore {
+    pub alias: String,
+    pub certificate_sha256: String,
+}
+
 /// The keystore a build signs with.
 #[derive(Debug, Clone)]
 pub struct Signing {
     pub keystore: PathBuf,
     pub alias: String,
     pub password: String,
+    /// The key's own password, when it isn't the keystore's.
+    pub key_password: Option<String>,
+}
+
+impl Signing {
+    /// The helper's environment for these passwords.
+    fn env(&self) -> Vec<(&'static str, &str)> {
+        let mut env = vec![("SUPERMORPH_KEYSTORE_PASSWORD", self.password.as_str())];
+        if let Some(k) = &self.key_password {
+            env.push(("SUPERMORPH_KEY_PASSWORD", k.as_str()));
+        }
+        env
+    }
 }
 
 /// One `morphe-desktop patch` run.
@@ -91,6 +116,10 @@ pub struct PatchRun {
     pub force: bool,
     pub work_dir: PathBuf,
     pub output: PathBuf,
+    /// Java heap (`-Xmx`), e.g. `2g`.
+    pub memory: String,
+    /// Longest the run may take.
+    pub timeout: Duration,
 }
 
 /// The outcome of a patch run, from morphe-desktop's result file.
@@ -139,6 +168,9 @@ pub trait PatchTool: Send + Sync {
     async fn dump(&self, bundle: &Path) -> anyhow::Result<BundleMetadata>;
     async fn inspect(&self, apk: &Path) -> anyhow::Result<ApkInfo>;
     async fn new_keystore(&self, path: &Path, alias: &str, password: &str) -> anyhow::Result<NewKeystore>;
+    /// Opens an uploaded keystore and test-signs with its key (`signing.alias`,
+    /// or its only key when empty).
+    async fn check_keystore(&self, signing: &Signing) -> anyhow::Result<CheckedKeystore>;
     /// The morphe-desktop version builds use.
     async fn version(&self) -> anyhow::Result<String>;
     /// Sets the version code of the unsigned patched APK `apk` (unless
@@ -164,8 +196,9 @@ pub trait PatchTool: Send + Sync {
     ) -> anyhow::Result<PatchReport>;
 }
 
-/// Finds the active morphe-desktop jar, downloading the latest stable
-/// release the first time one is needed.
+/// morphe-desktop jars: the active one (downloading the latest stable
+/// release the first time one is needed), updates and rollbacks. Never
+/// changes on its own. Keeps the last few jars installed.
 pub struct DesktopJar {
     db: SqlitePool,
     github: Arc<dyn ReleaseClient>,
@@ -173,6 +206,32 @@ pub struct DesktopJar {
     /// Fixed jar from `MORPHE_DESKTOP_JAR`; skips downloading.
     override_path: Option<PathBuf>,
     lock: Mutex<()>,
+}
+
+/// Jars kept installed, the active one included.
+const KEEP_JARS: usize = 3;
+
+/// An installed morphe-desktop version.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, TS)]
+#[ts(export)]
+pub struct ToolVersion {
+    pub version: String,
+    pub active: bool,
+    pub installed_at: i64,
+}
+
+/// morphe-desktop as the admin sees it.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct DesktopStatus {
+    /// Set when `MORPHE_DESKTOP_JAR` fixes the jar: no updates then.
+    pub fixed_jar: Option<String>,
+    /// Newest first.
+    pub installed: Vec<ToolVersion>,
+    /// The latest stable release on GitHub.
+    pub latest: Option<String>,
+    /// Why the latest release couldn't be looked up.
+    pub latest_error: Option<String>,
 }
 
 impl DesktopJar {
@@ -215,19 +274,39 @@ impl DesktopJar {
         {
             return Ok((path.into(), version));
         }
+        let release = self.latest_release().await?;
+        self.install(&release).await
+    }
 
+    async fn latest_release(&self) -> anyhow::Result<(String, crate::github::Asset)> {
         let releases = self.github.releases(DESKTOP_REPO).await?;
         let (release, asset) =
             pick_release(&releases, false, "-all.jar").context("no morphe-desktop release with an -all.jar asset")?;
-        tokio::fs::create_dir_all(&self.tools_dir).await?;
-        let dest = self.tools_dir.join(&asset.name);
-        let part = dest.with_extension("jar.part");
-        tracing::info!(version = %release.tag_name, "downloading morphe-desktop");
-        self.github.download(&asset.browser_download_url, &part).await?;
-        tokio::fs::rename(&part, &dest).await?;
+        Ok((release.tag_name.trim_start_matches('v').to_string(), asset.clone()))
+    }
 
+    /// Downloads a release (unless installed) and makes it the active jar.
+    /// Call with `lock` held.
+    async fn install(&self, (version, asset): &(String, crate::github::Asset)) -> anyhow::Result<(PathBuf, String)> {
+        let installed: Option<String> =
+            sqlx::query_scalar("SELECT path FROM tool_version WHERE kind = ? AND version = ?")
+                .bind(DESKTOP_KIND)
+                .bind(version)
+                .fetch_optional(&self.db)
+                .await?;
+        let dest = match installed.map(PathBuf::from).filter(|p| p.is_file()) {
+            Some(p) => p,
+            None => {
+                tokio::fs::create_dir_all(&self.tools_dir).await?;
+                let dest = self.tools_dir.join(&asset.name);
+                let part = dest.with_extension("jar.part");
+                tracing::info!(version, "downloading morphe-desktop");
+                self.github.download(&asset.browser_download_url, &part).await?;
+                tokio::fs::rename(&part, &dest).await?;
+                dest
+            }
+        };
         let path = dest.to_string_lossy().into_owned();
-        let version = release.tag_name.trim_start_matches('v').to_string();
         let mut tx = self.db.begin().await?;
         sqlx::query("UPDATE tool_version SET active = 0 WHERE kind = ?")
             .bind(DESKTOP_KIND)
@@ -238,12 +317,90 @@ impl DesktopJar {
              ON CONFLICT(kind, version) DO UPDATE SET path = excluded.path, active = 1",
         )
         .bind(DESKTOP_KIND)
-        .bind(&version)
+        .bind(version)
         .bind(&path)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok((dest, version))
+        self.remove_old().await?;
+        Ok((dest, version.clone()))
+    }
+
+    /// Deletes all but the newest installed jars (never the active one).
+    async fn remove_old(&self) -> anyhow::Result<()> {
+        let old: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, path FROM tool_version WHERE kind = ?1 AND active = 0 AND id NOT IN
+               (SELECT id FROM tool_version WHERE kind = ?1 ORDER BY installed_at DESC, id DESC LIMIT ?2)",
+        )
+        .bind(DESKTOP_KIND)
+        .bind(KEEP_JARS as i64)
+        .fetch_all(&self.db)
+        .await?;
+        for (id, path) in old {
+            if let Err(e) = tokio::fs::remove_file(&path).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(error = ?e, path, "could not delete an old morphe-desktop jar");
+                continue;
+            }
+            sqlx::query("DELETE FROM tool_version WHERE id = ?")
+                .bind(id)
+                .execute(&self.db)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Installed versions and the latest release.
+    pub async fn status(&self) -> anyhow::Result<DesktopStatus> {
+        let installed: Vec<ToolVersion> = sqlx::query_as(
+            "SELECT version, active = 1 AS active, installed_at FROM tool_version
+             WHERE kind = ? ORDER BY installed_at DESC, id DESC",
+        )
+        .bind(DESKTOP_KIND)
+        .fetch_all(&self.db)
+        .await?;
+        let (latest, latest_error) = match self.latest_release().await {
+            Ok((v, _)) => (Some(v), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
+        Ok(DesktopStatus {
+            fixed_jar: self.override_path.as_ref().map(|p| p.display().to_string()),
+            installed,
+            latest,
+            latest_error,
+        })
+    }
+
+    /// Installs the latest stable release and makes it active.
+    pub async fn update(&self) -> anyhow::Result<String> {
+        anyhow::ensure!(self.override_path.is_none(), "MORPHE_DESKTOP_JAR fixes the jar");
+        let _guard = self.lock.lock().await;
+        let release = self.latest_release().await?;
+        Ok(self.install(&release).await?.1)
+    }
+
+    /// Makes an installed version active (a rollback, or back again).
+    /// Returns false when it isn't installed.
+    pub async fn activate(&self, version: &str) -> anyhow::Result<bool> {
+        anyhow::ensure!(self.override_path.is_none(), "MORPHE_DESKTOP_JAR fixes the jar");
+        let _guard = self.lock.lock().await;
+        let path: Option<String> = sqlx::query_scalar("SELECT path FROM tool_version WHERE kind = ? AND version = ?")
+            .bind(DESKTOP_KIND)
+            .bind(version)
+            .fetch_optional(&self.db)
+            .await?;
+        if !path.is_some_and(|p| Path::new(&p).is_file()) {
+            return Ok(false);
+        }
+        let mut tx = self.db.begin().await?;
+        sqlx::query("UPDATE tool_version SET active = (version = ?) WHERE kind = ?")
+            .bind(version)
+            .bind(DESKTOP_KIND)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 }
 
@@ -253,9 +410,6 @@ pub struct JavaPatchTool {
     pub java: PathBuf,
     pub helper_jar: PathBuf,
     pub desktop: Arc<DesktopJar>,
-    /// `-Xmx` for builds.
-    pub memory: String,
-    pub timeout: Duration,
 }
 
 /// The helper prints this next to its JSON; it must match.
@@ -335,6 +489,19 @@ impl PatchTool for JavaPatchTool {
         .context("creating the signing keystore failed")
     }
 
+    async fn check_keystore(&self, signing: &Signing) -> anyhow::Result<CheckedKeystore> {
+        let alias = if signing.alias.is_empty() {
+            "-"
+        } else {
+            signing.alias.as_str()
+        };
+        self.helper(
+            &["check-keystore".as_ref(), signing.keystore.as_os_str(), alias.as_ref()],
+            &signing.env(),
+        )
+        .await
+    }
+
     async fn version(&self) -> anyhow::Result<String> {
         Ok(self.desktop.active().await?.1)
     }
@@ -356,7 +523,7 @@ impl PatchTool for JavaPatchTool {
                 signing.keystore.as_os_str(),
                 signing.alias.as_ref(),
             ],
-            &[("SUPERMORPH_KEYSTORE_PASSWORD", &signing.password)],
+            &signing.env(),
         )
         .await
         .context("signing the patched APK failed")
@@ -373,7 +540,7 @@ impl PatchTool for JavaPatchTool {
                     signing.keystore.as_os_str(),
                     signing.alias.as_ref(),
                 ],
-                &[("SUPERMORPH_KEYSTORE_PASSWORD", &signing.password)],
+                &signing.env(),
             )
             .await
             .with_context(|| format!("signing {entry} failed"))?;
@@ -389,7 +556,7 @@ impl PatchTool for JavaPatchTool {
         let desktop = self.desktop.path().await?;
         let result_file = run.work_dir.join("result.json");
         let mut cmd = tokio::process::Command::new(&self.java);
-        cmd.arg(format!("-Xmx{}", self.memory))
+        cmd.arg(format!("-Xmx{}", run.memory))
             .arg("-jar")
             .arg(&desktop)
             .arg("patch");
@@ -431,9 +598,9 @@ impl PatchTool for JavaPatchTool {
                 child.kill().await.ok();
                 bail!("cancelled");
             }
-            _ = tokio::time::sleep(self.timeout) => {
+            _ = tokio::time::sleep(run.timeout) => {
                 child.kill().await.ok();
-                bail!("stopped after {} minutes", self.timeout.as_secs() / 60);
+                bail!("stopped after {} minutes", run.timeout.as_secs() / 60);
             }
         };
         stdout.await.ok();
