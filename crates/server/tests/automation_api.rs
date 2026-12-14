@@ -287,6 +287,8 @@ async fn downloads_must_carry_the_pinned_signer() {
     let b = t.wait_build(ids[0], &c).await;
     assert_eq!(b["status"], "failed");
     assert!(b["error"].as_str().unwrap().contains("different key"), "{b:?}");
+    // No usable APK: the UI offers a mirror link for the version.
+    assert_eq!(b["missing_apk"], "20.1.0");
 }
 
 #[tokio::test]

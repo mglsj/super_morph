@@ -10,6 +10,6 @@ bun run test     # vitest
 bun run build    # static site in build/
 ```
 
-Use `bunx` for one-off CLIs, for example `bunx shadcn-svelte@latest add <component>` or `bunx sv add <add-on>`.
+Use `bun x` (or `bunx`) for one-off CLIs, for example `bun x shadcn-svelte@latest add <component>` or `bun x sv add <add-on>`.
 
 The API types in `src/lib/api/gen` are generated: `cargo test` in the repo root rewrites them.

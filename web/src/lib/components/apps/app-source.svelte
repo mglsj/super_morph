@@ -9,13 +9,14 @@
 	import { api } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
 	import { plural, timeAgo } from '#lib/format.js';
-	import { STORE_LABELS } from '#lib/stores.js';
+	import { STORE_LABELS, apkMirrorUrl } from '#lib/stores.js';
 	import type { AppView } from '#lib/api/gen/AppView.js';
 	import type { AppVersions } from '#lib/api/gen/AppVersions.js';
 	import type { ApkSource } from '#lib/api/gen/ApkSource.js';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 
 	let {
 		app = $bindable(),
@@ -53,6 +54,8 @@
 		versions.versions.filter((v) => v.patch_count > 0 || v.stored || targets.includes(v.version))
 	);
 	const shown = $derived(showAll ? versions.versions : relevant);
+	/** The version to look for on APKMirror: the target when all profiles share one, else any. */
+	const mirrorVersion = $derived(targets.length === 1 ? targets[0] : null);
 
 	async function setSource(value: string) {
 		const updated = await withToast(() => api().updateApp(app.id, { apk_source: value as ApkSource }));
@@ -111,6 +114,21 @@
 				</div>
 			{/each}
 		</RadioGroup.Root>
+
+		<!-- Not a source builds download from: for getting an APK to upload, as in the Morphe app. -->
+		<div class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-sm">
+			<span>Need an APK to upload?</span>
+			<Button
+				variant="outline"
+				size="sm"
+				href={apkMirrorUrl(app.package_name, mirrorVersion)}
+				target="_blank"
+				rel="noopener noreferrer"
+			>
+				{mirrorVersion ? `Find ${mirrorVersion} on APKMirror` : 'Find on APKMirror'}
+				<ExternalLink data-icon="inline-end" />
+			</Button>
+		</div>
 
 		{#if usesStores && app.check_error}
 			<Alert.Root variant="destructive">

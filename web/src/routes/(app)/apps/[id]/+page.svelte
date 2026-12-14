@@ -224,6 +224,7 @@
 
 	<ApkFiles
 		appId={data.app.id}
+		packageName={data.app.package_name}
 		bind:files={apks}
 		{targets}
 		offered={versions.versions.filter((v) => v.stores.length > 0).map((v) => v.version)}

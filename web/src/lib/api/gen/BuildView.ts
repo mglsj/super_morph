@@ -14,6 +14,11 @@ target_version: string | null,
  */
 version_code: number | null, plan: BuildPlan | null, tool_version: string | null, report: PatchReport | null, error: string | null, 
 /**
+ * Set when the build failed for want of the original APK: the version
+ * it needed, or empty when none was known.
+ */
+missing_apk: string | null, 
+/**
  * File name of the patched APK, when the build succeeded.
  */
 artifact_name: string | null, sha256: string | null, size: number | null, queued_at: number, started_at: number | null, finished_at: number | null, };

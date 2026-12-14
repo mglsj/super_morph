@@ -103,6 +103,9 @@ pub struct BuildView {
     #[sqlx(json(nullable))]
     pub report: Option<PatchReport>,
     pub error: Option<String>,
+    /// Set when the build failed for want of the original APK: the version
+    /// it needed, or empty when none was known.
+    pub missing_apk: Option<String>,
     /// File name of the patched APK, when the build succeeded.
     pub artifact_name: Option<String>,
     pub sha256: Option<String>,
@@ -125,7 +128,7 @@ macro_rules! select_builds {
     ($rest:literal) => {
         concat!(
             "SELECT b.id, b.profile_id, p.name AS profile_name, a.id AS app_id, a.name AS app_name, a.package_name, ",
-            "b.trigger, b.status, b.apk_file_id, b.app_version, b.target_version, b.version_code, b.plan, b.tool_version, b.report, b.error, ",
+            "b.trigger, b.status, b.apk_file_id, b.app_version, b.target_version, b.version_code, b.plan, b.tool_version, b.report, b.error, b.missing_apk, ",
             "b.artifact_name, b.sha256, b.size, b.queued_at, b.started_at, b.finished_at, b.artifact_key, b.log_key, b.icon_key ",
             "FROM build b JOIN profile p ON p.id = b.profile_id JOIN app a ON a.id = p.app_id ",
             $rest

@@ -10,6 +10,9 @@
 	import { onServerEvent } from '#lib/events.js';
 	import { formatBytes, plural, timeAgo } from '#lib/format.js';
 	import { withToast } from '#lib/toast.js';
+	import { apkMirrorUrl } from '#lib/stores.js';
+	import * as Alert from '#lib/components/ui/alert/index.js';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import type { BuildView } from '#lib/api/gen/BuildView.js';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import Download from '@lucide/svelte/icons/download';
@@ -110,8 +113,26 @@
 	</div>
 
 	{#if build.error}
-		<div class="border-destructive/40 bg-destructive/5 text-destructive rounded-lg border px-4 py-3 text-sm">
-			{build.error}
+		<div class="grid gap-3">
+			<Alert.Root variant="destructive">
+				<Alert.Description>{build.error}</Alert.Description>
+			</Alert.Root>
+			{#if build.missing_apk !== null}
+				<!-- No store had the APK: get it from a mirror and upload it, as the Morphe app suggests. -->
+				<div class="flex flex-wrap gap-2">
+					<Button
+						variant="outline"
+						size="sm"
+						href={apkMirrorUrl(build.package_name, build.missing_apk)}
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						Find {build.missing_apk || 'the APK'} on APKMirror
+						<ExternalLink data-icon="inline-end" />
+					</Button>
+					<Button variant="outline" size="sm" href="/apps/{build.app_id}">Upload it on the app page</Button>
+				</div>
+			{/if}
 		</div>
 	{/if}
 

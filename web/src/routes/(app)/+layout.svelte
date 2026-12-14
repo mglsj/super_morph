@@ -49,7 +49,9 @@
 </script>
 
 <div class="flex min-h-svh">
-	<aside class="bg-sidebar text-sidebar-foreground flex w-60 shrink-0 flex-col border-r p-3">
+	<aside
+		class="bg-sidebar text-sidebar-foreground sticky top-0 flex h-svh w-60 shrink-0 flex-col overflow-y-auto border-r p-3"
+	>
 		<div class="px-2 py-3 text-lg font-semibold tracking-tight">SuperMorph</div>
 		<nav class="mt-2 grid gap-1">
 			{#each nav as item (item.href)}

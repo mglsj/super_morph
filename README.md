@@ -14,6 +14,8 @@ Then open `http://<server>:8080` and create the admin account, or restore a back
 
 ## Backups and keys
 
+More patch bundles: **Community patches** on the Patch sources page (or in Add app, when no bundle patches the app) opens [morphe-patches.software](https://morphe-patches.software), the directory the Morphe app links to. Its bundles are made by their own authors; add one by pasting its repository into Add source.
+
 Settings → **Signing keys**: download each keystore and see its passwords, or replace it with your own (PKCS12, JKS or BKS; the repo key must be RSA). Replacing the APK key stops installed apps from updating; replacing the repo key changes the fingerprint phones pinned. The dashboard says when the APK key hasn't been backed up.
 
 Settings → **Backup** downloads a zip encrypted with your passphrase: database, keystores, patch bundles and option uploads (no APKs; they are downloaded and built again). Restore it from the setup page of a new server. Passwords in the database are encrypted with `SECRET_KEY`, or with `DATA_DIR/secret.key` when unset; keep that file with the data if you copy the data directory instead.
@@ -25,6 +27,7 @@ Each app takes its original APKs from uploads only, Google Play, APKPure, or Goo
 - **Google Play** only serves the latest version of an app, which is often newer than the patches support. It needs a Google account: use a spare one, since Google can lock accounts used this way. Sign in on the Settings page with the one-time `oauth_token` cookie from [accounts.google.com/EmbeddedSetup](https://accounts.google.com/EmbeddedSetup) (the page explains how to get it); SuperMorph exchanges it for a lasting token, stored in the database. Split APKs are packed into an `.apks`.
 - **APKPure** has older versions too, through its unofficial app API (as used by EFF's apkeep). It is a third-party mirror, so:
 - **Signing keys are pinned.** The first APK of an app (uploaded or downloaded) records its signing certificate; any later APK signed with another key is refused, so a tampered mirror download can't get in. Key rotation (an APK whose lineage includes the pinned key) is accepted. If a developer really changes keys, forget the key on the app page.
+- **APKMirror** is not downloaded from automatically. When no store has the APK a build needs, the failed build and the app page link to an APKMirror search for that version, as the Morphe app does: download it there and upload it on the app page. The APK source card has the same link (**Find on APKMirror**) at any time.
 
 With the profile set to **Recommended**, builds target the patch bundle's recommended version when it can be had (stored or offered by a store), otherwise the supported version with the most patches that can.
 

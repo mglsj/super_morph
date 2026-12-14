@@ -264,6 +264,7 @@ async fn needs_an_apk_of_the_target_version() {
     let b = build(&t, &c, p, None).await;
     assert_eq!(b["status"], "failed");
     assert_eq!(b["error"], "no APK of version 20.2.0 has been uploaded");
+    assert_eq!(b["missing_apk"], "20.2.0");
 
     t.upload(&format!("/api/apps/{app}/apks"), "yt.apk", &apk(YOUTUBE, "20.2.0"), &c)
         .await;

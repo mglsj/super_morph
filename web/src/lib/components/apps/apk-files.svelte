@@ -7,21 +7,25 @@
 	import { APK_EXTENSIONS } from '#lib/builds.js';
 	import { formatBytes, timeAgo } from '#lib/format.js';
 	import { withToast } from '#lib/toast.js';
-	import { ORIGIN_LABELS } from '#lib/stores.js';
+	import { ORIGIN_LABELS, apkMirrorUrl } from '#lib/stores.js';
 	import { toast } from 'svelte-sonner';
 	import type { ApkFileView } from '#lib/api/gen/ApkFileView.js';
 	import Upload from '@lucide/svelte/icons/upload';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import FileBox from '@lucide/svelte/icons/file-box';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 
 	let {
 		appId,
+		packageName,
 		files = $bindable([]),
 		targets,
 		offered = [],
 		onadded
 	}: {
 		appId: number;
+		/** For the mirror link offered when no store has a target version. */
+		packageName: string;
 		files?: ApkFileView[];
 		/** Versions the app's profiles build, to flag which uploads they use. */
 		targets: string[];
@@ -106,10 +110,20 @@
 			</div>
 		{/if}
 		{#if missing.length}
-			<p class="text-sm text-warning">
-				No APK yet of version {missing.join(', ')}, which {missing.length === 1 ? 'a profile targets' : 'profiles target'}, and
-				no store offers it: upload it.
-			</p>
+			<div class="grid gap-2 text-sm">
+				<p class="text-warning">
+					No APK yet of version {missing.join(', ')}, which {missing.length === 1 ? 'a profile targets' : 'profiles target'},
+					and no store offers it: download it from a mirror and upload it here.
+				</p>
+				<div class="flex flex-wrap gap-2">
+					{#each missing as version (version)}
+						<Button variant="outline" size="sm" href={apkMirrorUrl(packageName, version)} target="_blank" rel="noopener noreferrer">
+							Find {version} on APKMirror
+							<ExternalLink data-icon="inline-end" />
+						</Button>
+					{/each}
+				</div>
+			</div>
 		{/if}
 		{#if files.length === 0}
 			<p class="text-muted-foreground text-sm">No APKs yet.</p>

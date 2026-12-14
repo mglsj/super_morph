@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CommunityPatches from '#lib/components/sources/community-patches.svelte';
 	import SourceCard from '#lib/components/sources/source-card.svelte';
 	import AddSourceDialog from '#lib/components/sources/add-source-dialog.svelte';
 	import type { SourceView } from '#lib/api/gen/SourceView.js';
@@ -17,7 +18,10 @@
 				Morphe patch bundles. Each source stays on its pinned release until you choose to update.
 			</p>
 		</div>
-		<AddSourceDialog onadded={(s) => (sources = [...sources, s])} />
+		<div class="flex flex-wrap gap-2">
+			<CommunityPatches />
+			<AddSourceDialog onadded={(s) => (sources = [...sources, s])} />
+		</div>
 	</div>
 	{#each sources as source (source.id)}
 		<SourceCard {source} onchange={replace} ondelete={(id) => (sources = sources.filter((s) => s.id !== id))} />

@@ -109,6 +109,26 @@ struct Outcome {
     report: Option<PatchReport>,
     artifact: Option<Artifact>,
     icon_key: Option<String>,
+    missing_apk: Option<String>,
+}
+
+/// The build has no original APK to patch: none stored, none downloaded.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct MissingApk {
+    /// Empty when no version was known.
+    version: String,
+    message: String,
+}
+
+impl MissingApk {
+    fn error(version: Option<&str>, message: String) -> anyhow::Error {
+        MissingApk {
+            version: version.unwrap_or_default().to_string(),
+            message,
+        }
+        .into()
+    }
 }
 
 async fn run_one(state: &AppState, id: i64, profile_id: i64) {
@@ -132,7 +152,10 @@ async fn run_one(state: &AppState, id: i64, profile_id: i64) {
     let (status, error) = match &result {
         Ok(()) => (BuildStatus::Succeeded, None),
         Err(_) if job.cancel.is_cancelled() => (BuildStatus::Cancelled, None),
-        Err(e) => (BuildStatus::Failed, Some(format!("{e:#}"))),
+        Err(e) => {
+            outcome.missing_apk = e.downcast_ref::<MissingApk>().map(|m| m.version.clone());
+            (BuildStatus::Failed, Some(format!("{e:#}")))
+        }
     };
     if let Some(e) = &error {
         job.log(format!("Build failed: {e}"));
@@ -172,7 +195,7 @@ async fn finish(
     let (artifact_key, artifact_name) = o.artifact.map(|a| (a.key, a.name)).unzip();
     let res = sqlx::query(
         "UPDATE build SET status = ?, error = ?, app_version = ?, plan = ?, tool_version = ?, report = ?,
-             artifact_key = ?, artifact_name = ?, log_key = ?, finished_at = unixepoch()
+             artifact_key = ?, artifact_name = ?, log_key = ?, missing_apk = ?, finished_at = unixepoch()
          WHERE id = ?",
     )
     .bind(status)
@@ -184,6 +207,7 @@ async fn finish(
     .bind(&artifact_key)
     .bind(artifact_name)
     .bind(&log_key)
+    .bind(o.missing_apk)
     .bind(id)
     .execute(&state.db)
     .await?;
@@ -239,10 +263,13 @@ async fn download(job: &Job, sel: &ProfileSelection, version: Option<&str>) -> a
     let stores = app.apk_source.stores();
     let available = versions::Availability::load(&state.db, app).await?;
     let Some(version) = version.or_else(|| available.newest_offered()) else {
-        bail!("no APK has been uploaded");
+        return Err(MissingApk::error(None, "no APK has been uploaded".into()));
     };
     if stores.is_empty() {
-        bail!("no APK of version {version} has been uploaded");
+        return Err(MissingApk::error(
+            Some(version),
+            format!("no APK of version {version} has been uploaded"),
+        ));
     }
     let play = settings::play_account(&state.db, &state.secrets).await?;
     let dir = job.work.join("download");
@@ -309,15 +336,18 @@ async fn download(job: &Job, sel: &ProfileSelection, version: Option<&str>) -> a
         ));
         return Ok(apk);
     }
-    bail!(
-        "could not get {} {version}: {}. Upload it instead.",
-        app.package_name,
-        if failures.is_empty() {
-            "no store offers it".to_string()
-        } else {
-            failures.join("; ")
-        }
-    )
+    Err(MissingApk::error(
+        Some(version),
+        format!(
+            "could not get {} {version}: {}. Upload it instead.",
+            app.package_name,
+            if failures.is_empty() {
+                "no store offers it".to_string()
+            } else {
+                failures.join("; ")
+            }
+        ),
+    ))
 }
 
 async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {

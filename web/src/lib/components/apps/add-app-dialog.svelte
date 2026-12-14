@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CommunityPatches from '#lib/components/sources/community-patches.svelte';
 	import { identifier } from '#lib/forms.js';
 	import { goto } from '$app/navigation';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -134,5 +135,12 @@
 				{/each}
 			{/if}
 		</div>
+		{#if query.trim() && shown.length === 0}
+			<!-- None of the downloaded bundles patches it: a community bundle may. -->
+			<div class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+				<span>No bundle here patches it?</span>
+				<CommunityPatches search={query.trim()} size="sm" label="Search community patches" />
+			</div>
+		{/if}
 	</Dialog.Content>
 </Dialog.Root>

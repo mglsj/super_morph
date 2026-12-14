@@ -1,5 +1,7 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
+/* data-open:, data-checked:, data-active: and friends, matched to bits-ui's data-state. The nova components need them. */
+@import 'shadcn-svelte/tailwind.css';
 @import '@fontsource-variable/geist';
 
 @custom-variant dark (&:is(.dark *));
