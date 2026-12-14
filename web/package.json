@@ -43,5 +43,8 @@
 	"packageManager": "bun@1.4.4",
 	"trustedDependencies": [
 		"esbuild"
-	]
+	],
+	"dependencies": {
+		"uqr": "^0.1.3"
+	}
 }

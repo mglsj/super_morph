@@ -4,6 +4,9 @@
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
+	import QrDialog from '#lib/components/downloads/qr-dialog.svelte';
+	import LogIn from '@lucide/svelte/icons/log-in';
+	import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 	import { formatBytes, timeAgo } from '#lib/format.js';
 	import Download from '@lucide/svelte/icons/download';
 	import Copy from '@lucide/svelte/icons/copy';
@@ -47,9 +50,16 @@
 <svelte:head><title>Downloads · SuperMorph</title></svelte:head>
 
 <main class="mx-auto grid max-w-3xl gap-6 p-6 sm:p-10">
-	<div>
-		<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
-		<p class="text-muted-foreground text-sm">The latest patched build of each app.</p>
+	<div class="flex flex-wrap items-start justify-between gap-4">
+		<div>
+			<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
+			<p class="text-muted-foreground text-sm">The latest patched build of each app.</p>
+		</div>
+		{#if data.signedIn}
+			<Button variant="outline" href="/"><LayoutDashboard data-icon="inline-start" /> Dashboard</Button>
+		{:else}
+			<Button variant="outline" href="/login"><LogIn data-icon="inline-start" /> Admin sign in</Button>
+		{/if}
 	</div>
 
 	{#if data.repo}
@@ -66,6 +76,11 @@
 					<div class="font-medium">F-Droid, Droid-ify or Neo Store</div>
 					<div class="flex flex-wrap gap-2">
 						<Button href={repo.fdroid_link}>Add the repository</Button>
+						<QrDialog
+							value={repo.fdroid_link}
+							title="Add the repository"
+							description="Scan with your phone's camera to open the repository in F-Droid, Droid-ify or Neo Store."
+						/>
 						<Button variant="outline" onclick={copyAddress}>
 							{#if copyResult === 'Copied'}<Check data-icon="inline-start" />{:else}<Copy data-icon="inline-start" />{/if}
 							Copy address
@@ -136,7 +151,14 @@
 							<div class="text-muted-foreground truncate font-mono text-xs" title="SHA-256">{d.sha256}</div>
 						</div>
 						{#if repoApp(d.build_id)}
-							<Button variant="outline" href={repoApp(d.build_id)?.obtainium_link}>Add to Obtainium</Button>
+							{@const link = repoApp(d.build_id)?.obtainium_link ?? ''}
+							<Button variant="outline" href={link}>Add to Obtainium</Button>
+							<QrDialog
+								value={link}
+								title="Add {app.app_name} to Obtainium"
+								description="Scan with your phone's camera to open it in Obtainium."
+								label="QR"
+							/>
 						{/if}
 						<Button href={d.url} download><Download data-icon="inline-start" /> Download</Button>
 					</div>

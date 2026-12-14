@@ -42,6 +42,13 @@
       "source": "huntabyte/shadcn-svelte",
       "sourceType": "github"
     },
+    "stageshow": {
+      "commit": "299140fafd08df55a9c234e610c3f64af3f45531",
+      "computedHash": "faaf72b41c206b98da5788093eb07fcdceb80dee90b5dc6dd921048196279474",
+      "skillPath": "stageshow/SKILL.md",
+      "source": "benjitaylor/skills",
+      "sourceType": "github"
+    },
     "svelte-code-writer": {
       "commit": "5c3ad9bac30f332e3e539d0a36a2c7822c44def2",
       "computedHash": "8eccb2e23091d482aeaca1c95db6c5aa34d055ac2d0c9797efbbecbe5a8e4fd0",

@@ -33,7 +33,7 @@ With the profile set to **Recommended**, builds target the patch bundle's recomm
 
 ## Getting updates on phones
 
-The Downloads page (`/downloads`, public) lists the latest build of each profile, and how to add the server to an app store:
+The Downloads page (`/downloads`, public) is where visitors who aren't signed in land, with an **Admin sign in** button. It lists the latest build of each profile, and how to add the server to an app store. Both ways have a **QR code** to scan with the phone's camera when the page is open on a computer:
 
 - **F-Droid repo** at `/repo`, for F-Droid, Droid-ify and Neo Store: "Add the repository" opens the client with the address and fingerprint filled in. The index (v1 and v2, as fdroidserver writes them) is signed with the repo's own key, made the first time the repo is read. Each app's **published** profile (a switch on the app page; one per app, the first by default) contributes its last 3 builds, so a bad build can be rolled back from the phone.
 - **Obtainium**: "Add to Obtainium" per app, or the import file at `/obtainium.json`. Apps are followed through the F-Droid repo by version code.
