@@ -98,6 +98,15 @@ impl Job {
             line,
         });
     }
+
+    /// Starts a step of the build: the lines after it, up to the next one,
+    /// are its log. The page shows each step on its own, timed.
+    fn phase(&self, name: &str) {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        self.log(format!("{}{ms} {name}", super::PHASE_MARKER));
+    }
 }
 
 /// What a finished build records.
@@ -222,6 +231,16 @@ async fn finish(
 /// version (the build's own for automatic builds, else the profile's),
 /// else one downloaded from the app's stores. Recorded on the build at
 /// once, with its fingerprint, so a rebuild uses the same APK.
+/// `version code 707827137 (arm64-v8a) or 707827136 (armeabi-v7a)`.
+fn wanted_builds(codes: &BTreeMap<String, i64>) -> String {
+    let list: Vec<String> = codes
+        .iter()
+        .map(|(abi, code)| format!("{code} ({})", abi.to_ascii_lowercase().replace('_', "-")))
+        .collect();
+    let plural = if list.len() > 1 { "s" } else { "" };
+    format!("version code{plural} {}", list.join(" or "))
+}
+
 async fn choose_apk(job: &Job, sel: &ProfileSelection) -> anyhow::Result<ApkFileView> {
     let db = &job.state.db;
     let (requested, queued_for): (Option<i64>, Option<String>) =
@@ -232,7 +251,14 @@ async fn choose_apk(job: &Job, sel: &ProfileSelection) -> anyhow::Result<ApkFile
     let target = queued_for.or_else(|| sel.target_version.clone());
     let apk = match requested {
         Some(apk_id) => apk_files::load(db, apk_id).await?,
-        None => match apk_files::pick(db, sel.app.id, target.as_deref()).await? {
+        None => match apk_files::pick(
+            db,
+            sel.app.id,
+            target.as_deref(),
+            &plan::wanted_codes(sel, target.as_deref()),
+        )
+        .await?
+        {
             Some(apk) => apk,
             None => download(job, sel, target.as_deref()).await?,
         },
@@ -352,6 +378,7 @@ async fn download(job: &Job, sel: &ProfileSelection, version: Option<&str>) -> a
 
 async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     let state = &job.state;
+    job.phase("Set up");
     let sel = selection::get(state, job.profile_id).await?;
     let package = sel.app.package_name.clone();
     job.log(format!(
@@ -359,9 +386,15 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
         sel.app.name, sel.profile.name
     ));
 
+    job.phase("Get the APK");
     let apk = choose_apk(job, &sel).await?;
+    job.log(match apk.version_code {
+        Some(code) => format!("Using {} (version code {code})", apk.original_name),
+        None => format!("Using {}", apk.original_name),
+    });
     outcome.app_version = Some(apk.version.clone());
 
+    job.phase("Choose patches");
     let rules = VersionRules {
         force: sel.profile.allow_force,
         allow_experimental: sel.profile.allow_experimental,
@@ -378,7 +411,7 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     if sources.is_empty() {
         bail!("none of the profile's patch sources has a downloaded bundle");
     }
-    let planned = plan::plan(&sources, &package, &apk.version, rules);
+    let planned = plan::plan(&sources, &package, &apk.version, apk.version_code, rules);
     for name in &planned.skipped {
         job.log(format!("Skipping {name}: not made for version {}", apk.version));
     }
@@ -390,6 +423,23 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     }
     if !planned.missing_required.is_empty() {
         bail!("set the required options of: {}", planned.missing_required.join(", "));
+    }
+    if !planned.wrong_build.is_empty() {
+        let wanted = wanted_builds(&planned.wanted_codes);
+        let code = apk.version_code.unwrap_or_default();
+        if planned.enabled.is_empty() {
+            // The version is right but the build isn't: patching would change nothing.
+            return Err(MissingApk::error(
+                Some(&apk.version),
+                format!(
+                    "this {} {} has version code {code}, but the patches are made for {wanted}: another build of the same version. Get that build (APKMirror lists builds by version code) and upload it",
+                    sel.app.name, apk.version
+                ),
+            ));
+        }
+        for name in &planned.wrong_build {
+            job.log(format!("Skipping {name}: made for {wanted}, not version code {code}"));
+        }
     }
     if planned.enabled.is_empty() {
         bail!("none of the selected patches applies to version {}", apk.version);
@@ -429,6 +479,13 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
         force: rules.force,
     });
 
+    job.log(format!(
+        "{} of {} selected patches apply",
+        planned.enabled.len(),
+        planned.enabled.len() + planned.skipped.len() + planned.skipped_experimental.len() + planned.wrong_build.len()
+    ));
+
+    job.phase("Prepare");
     // Lay out the work directory.
     let work = &job.work;
     if tokio::fs::try_exists(work).await? {
@@ -480,6 +537,7 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
         memory: limits.java_memory.clone(),
         timeout: limits.timeout(),
     };
+    job.phase("Patch");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let patching = state.services.patch_tool.patch(&run, tx, job.cancel.clone());
     let forward = async {
@@ -496,7 +554,15 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     if !tokio::fs::try_exists(&unsigned).await? {
         bail!("morphe-desktop reported success but wrote no APK");
     }
+    // An unpatched copy of the app is not a build; the log above says why each was skipped.
+    if report.applied_patches.is_empty() {
+        bail!(
+            "morphe-desktop applied none of the {} selected patches",
+            planned.enabled.len()
+        );
+    }
 
+    job.phase("Sign");
     let version_code = next_version_code(state, sel.app.id, &apk).await?;
     let output = work.join("out.apk");
     let built = state
@@ -512,6 +578,7 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
         None => job.log(format!("Version code {}", built.version_code)),
     }
 
+    job.phase("Publish");
     let (sha256, size) = hash_file(&output).await?;
     let name = artifact_name(&sel, &apk.version);
     let key = format!("builds/{package}/{}/{name}", job.id);

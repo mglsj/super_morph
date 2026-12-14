@@ -529,3 +529,22 @@ async fn admin_pages_get_the_app_icon_from_a_build() {
     let (status, ..) = t.get_raw(&format!("/api/apps/{app}/icon")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn pages_are_revalidated_and_build_files_cached() {
+    let t = spawn().await;
+    let web = &t.state.config.web_dir;
+    std::fs::create_dir_all(web.join("_app/immutable")).unwrap();
+    std::fs::write(web.join("index.html"), "<html>app</html>").unwrap();
+    std::fs::write(web.join("_app/immutable/0.abc.js"), "js").unwrap();
+
+    // A client-side route falls back to the page, which is checked each time.
+    let (status, headers, body) = t.get_raw("/apps/3").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"<html>app</html>");
+    assert_eq!(headers["cache-control"], "no-cache");
+
+    let (status, headers, _) = t.get_raw("/_app/immutable/0.abc.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable");
+}

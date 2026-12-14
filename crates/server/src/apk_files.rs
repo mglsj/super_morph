@@ -1,7 +1,10 @@
 //! Original APKs (or split-APK bundles) of an app: uploaded, or
 //! downloaded from a store. All must carry the app's pinned signer.
 
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+};
 
 use anyhow::Context;
 use serde::Serialize;
@@ -309,10 +312,23 @@ pub(crate) async fn keys_for_app(db: &SqlitePool, app_id: i64) -> Result<Vec<Str
 }
 
 /// The file a build of `version` uses: the newest upload of that version,
-/// or of any version when `version` is `None`.
-pub(crate) async fn pick(db: &SqlitePool, app_id: i64, version: Option<&str>) -> Result<Option<ApkFileView>> {
-    let files = list(db, app_id).await?;
-    Ok(files.into_iter().find(|f| version.is_none_or(|v| f.version == v)))
+/// or of any version when `version` is `None`. Of several builds of the
+/// version, one with a version code in `wanted` (what the patches pin) wins.
+pub(crate) async fn pick(
+    db: &SqlitePool,
+    app_id: i64,
+    version: Option<&str>,
+    wanted: &BTreeSet<i64>,
+) -> Result<Option<ApkFileView>> {
+    let files: Vec<_> = list(db, app_id)
+        .await?
+        .into_iter()
+        .filter(|f| version.is_none_or(|v| f.version == v))
+        .collect();
+    let wanted_one = files
+        .iter()
+        .position(|f| f.version_code.is_some_and(|c| wanted.contains(&c)));
+    Ok(files.into_iter().nth(wanted_one.unwrap_or(0)))
 }
 
 #[cfg(test)]

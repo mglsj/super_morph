@@ -1,7 +1,7 @@
 //! Turns a profile's resolved selection into what morphe-desktop runs:
 //! which patches are on, their option values, and the options file.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,10 @@ use ts_rs::TS;
 
 use crate::{
     metadata::{OptionKind, PatchInfo},
-    selection::rules::{PatchState, marker_id, referenced_files},
+    selection::{
+        ProfileSelection,
+        rules::{PatchState, marker_id, referenced_files},
+    },
 };
 
 /// Patches of one source, as the selection resolved them.
@@ -56,6 +59,11 @@ pub struct Planned {
     /// Selected, but this version is only experimental for them and the
     /// profile doesn't allow that.
     pub skipped_experimental: Vec<String>,
+    /// Selected and made for this version, but for other builds of it: the
+    /// bundle pins version codes and the APK has none of them.
+    pub wrong_build: Vec<String>,
+    /// The version codes those patches want, by ABI (`ARM64_V8A` ...).
+    pub wanted_codes: BTreeMap<String, i64>,
     /// Selected and applicable, but a required option has no value.
     pub missing_required: Vec<String>,
     /// Uploaded files the options use, by id.
@@ -68,9 +76,12 @@ enum Fit {
     Yes,
     Experimental,
     No,
+    /// Made for this version name, but pinned to other version codes, the
+    /// codes morphe-desktop checks too (one version name can have several builds).
+    WrongBuild(BTreeMap<String, i64>),
 }
 
-fn fit(p: &PatchInfo, package: &str, version: &str) -> Fit {
+fn fit(p: &PatchInfo, package: &str, version: &str, version_code: Option<i64>) -> Fit {
     let Some(c) = p
         .compatible_packages
         .iter()
@@ -86,17 +97,28 @@ fn fit(p: &PatchInfo, package: &str, version: &str) -> Fit {
         .find(|t| t.version.as_deref().is_none_or(|v| v == version))
     {
         None => Fit::No,
-        Some(t) if t.is_experimental => Fit::Experimental,
-        Some(_) => Fit::Yes,
+        Some(t) => match (&t.version_codes, version_code) {
+            (Some(codes), Some(code)) if !codes.is_empty() && !codes.values().any(|c| *c == code) => {
+                Fit::WrongBuild(codes.clone())
+            }
+            _ if t.is_experimental => Fit::Experimental,
+            _ => Fit::Yes,
+        },
     }
 }
 
-pub fn plan(sources: &[SourcePatches], package: &str, version: &str, rules: VersionRules) -> Planned {
+pub fn plan(
+    sources: &[SourcePatches],
+    package: &str,
+    version: &str,
+    version_code: Option<i64>,
+    rules: VersionRules,
+) -> Planned {
     let mut out = Planned::default();
     for s in sources {
         for p in s.patches.iter().filter(|p| p.selected) {
             if !rules.force {
-                match fit(&p.info, package, version) {
+                match fit(&p.info, package, version, version_code) {
                     Fit::Yes => {}
                     Fit::Experimental if rules.allow_experimental => {}
                     Fit::Experimental => {
@@ -105,6 +127,11 @@ pub fn plan(sources: &[SourcePatches], package: &str, version: &str, rules: Vers
                     }
                     Fit::No => {
                         out.skipped.push(p.info.name.clone());
+                        continue;
+                    }
+                    Fit::WrongBuild(codes) => {
+                        out.wrong_build.push(p.info.name.clone());
+                        out.wanted_codes.extend(codes);
                         continue;
                     }
                 }
@@ -133,6 +160,22 @@ pub fn plan(sources: &[SourcePatches], package: &str, version: &str, rules: Vers
         }
     }
     out
+}
+
+/// Version codes the selected patches pin for `version` of the app, so a
+/// build picks that build of the version when several are stored.
+pub fn wanted_codes(sel: &ProfileSelection, version: Option<&str>) -> BTreeSet<i64> {
+    let Some(version) = version else { return BTreeSet::new() };
+    sel.sources
+        .iter()
+        .flat_map(|s| &s.resolved.patches)
+        .filter(|p| p.selected)
+        .flat_map(|p| p.info.compatible_packages.iter().flatten())
+        .filter(|c| c.package_name.as_deref() == Some(sel.app.package_name.as_str()))
+        .flat_map(|c| c.targets.iter().flatten())
+        .filter(|t| t.version.as_deref() == Some(version))
+        .flat_map(|t| t.version_codes.iter().flat_map(|m| m.values().copied()))
+        .collect()
 }
 
 /// morphe-desktop's options file: one entry covering all bundles of the
@@ -229,13 +272,14 @@ mod tests {
             source_id: 1,
             patches: &patches,
         }];
-        let p = plan(&sources, "a.b", "2.0", VersionRules::default());
+        let p = plan(&sources, "a.b", "2.0", None, VersionRules::default());
         assert_eq!(p.enabled.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Any"]);
         assert_eq!(p.skipped, ["V1"]);
         let forced = plan(
             &sources,
             "a.b",
             "2.0",
+            None,
             VersionRules {
                 force: true,
                 ..Default::default()
@@ -245,21 +289,72 @@ mod tests {
     }
 
     #[test]
+    fn checks_the_version_codes_a_bundle_pins() {
+        // Facebook ships several builds as 589.0.0.103.55; the bundle wants two of them.
+        let mut pinned = patch("Pinned", true, Some(&["589.0"]), json!([]), json!({}));
+        let target = &mut pinned.info.compatible_packages.as_mut().unwrap()[0]
+            .targets
+            .as_mut()
+            .unwrap()[0];
+        target.version_codes = Some(
+            [
+                ("ARM64_V8A".to_string(), 707827137),
+                ("ARMEABI_V7A".to_string(), 707827136),
+            ]
+            .into(),
+        );
+        let patches = [pinned, patch("Unpinned", true, Some(&["589.0"]), json!([]), json!({}))];
+        let sources = [SourcePatches {
+            source_id: 1,
+            patches: &patches,
+        }];
+
+        let other = plan(&sources, "a.b", "589.0", Some(708024872), VersionRules::default());
+        assert_eq!(other.wrong_build, ["Pinned"]);
+        assert_eq!(other.wanted_codes["ARM64_V8A"], 707827137);
+        assert_eq!(
+            other.enabled.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Unpinned"]
+        );
+
+        let right = plan(&sources, "a.b", "589.0", Some(707827137), VersionRules::default());
+        assert!(right.wrong_build.is_empty());
+        assert_eq!(right.enabled.len(), 2);
+        // An APK whose code isn't known isn't turned away.
+        assert_eq!(
+            plan(&sources, "a.b", "589.0", None, VersionRules::default())
+                .enabled
+                .len(),
+            2
+        );
+        let forced = VersionRules {
+            force: true,
+            ..Default::default()
+        };
+        assert_eq!(plan(&sources, "a.b", "589.0", Some(708024872), forced).enabled.len(), 2);
+    }
+
+    #[test]
     fn experimental_versions_need_the_profile_setting() {
         let patches = [patch("Exp", true, Some(&["1.0", "2.0!"]), json!([]), json!({}))];
         let sources = [SourcePatches {
             source_id: 1,
             patches: &patches,
         }];
-        let p = plan(&sources, "a.b", "2.0", VersionRules::default());
+        let p = plan(&sources, "a.b", "2.0", None, VersionRules::default());
         assert!(p.enabled.is_empty());
         assert_eq!(p.skipped_experimental, ["Exp"]);
         let allowed = VersionRules {
             allow_experimental: true,
             ..Default::default()
         };
-        assert_eq!(plan(&sources, "a.b", "2.0", allowed).enabled.len(), 1);
-        assert_eq!(plan(&sources, "a.b", "1.0", VersionRules::default()).enabled.len(), 1);
+        assert_eq!(plan(&sources, "a.b", "2.0", None, allowed).enabled.len(), 1);
+        assert_eq!(
+            plan(&sources, "a.b", "1.0", None, VersionRules::default())
+                .enabled
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -284,7 +379,7 @@ mod tests {
             source_id: 1,
             patches: &patches,
         }];
-        let p = plan(&sources, "a.b", "1.0", VersionRules::default());
+        let p = plan(&sources, "a.b", "1.0", None, VersionRules::default());
         assert_eq!(p.missing_required, ["Needs name"]);
         assert_eq!(p.files, BTreeMap::from([(4, FileUse::Folder)]));
     }
@@ -305,7 +400,7 @@ mod tests {
             source_id: 1,
             patches: &patches,
         }];
-        let p = plan(&sources, "a.b", "1.0", VersionRules::default());
+        let p = plan(&sources, "a.b", "1.0", None, VersionRules::default());
         let files = HashMap::from([(4, PathBuf::from("/work/files/4-icon.png"))]);
         let file = options_file(&sources, &p.enabled, &files);
         let root = &file[0]["patches"];

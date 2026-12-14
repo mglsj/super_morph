@@ -136,6 +136,10 @@ macro_rules! select_builds {
     };
 }
 
+/// Starts a log line that begins a step of a build:
+/// `::phase::<unix ms> <name>`. The web page splits the log into steps on it.
+pub const PHASE_MARKER: &str = "::phase::";
+
 /// A change pushed to `/api/events` subscribers.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]

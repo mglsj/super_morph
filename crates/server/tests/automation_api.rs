@@ -122,8 +122,17 @@ async fn play_account_setup() {
         "the token stays on the server"
     );
 
+    let r = t.call("POST", "/api/settings/play/token", None, Some(&c)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(
+        r.body,
+        json!({"email": "x@example.com", "aas_token": "aas-token", "device": "px_9a"})
+    );
+
     let r = t.call("DELETE", "/api/settings/play", None, Some(&c)).await;
     assert_eq!(r.body["play"], Value::Null);
+    let r = t.call("POST", "/api/settings/play/token", None, Some(&c)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 
     let r = t
         .call(
@@ -149,6 +158,7 @@ async fn play_account_setup() {
         ("GET", "/api/settings"),
         ("POST", "/api/check"),
         ("DELETE", "/api/settings/play"),
+        ("POST", "/api/settings/play/token"),
     ] {
         assert_eq!(t.call(method, path, None, None).await.status, StatusCode::UNAUTHORIZED);
     }

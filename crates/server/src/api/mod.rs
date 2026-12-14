@@ -103,6 +103,7 @@ pub fn router() -> Router<AppState> {
         .route("/settings/automation", put(settings::set_automation))
         .route("/settings/builds", put(settings::set_builds))
         .route("/settings/play", put(settings::set_play).delete(settings::delete_play))
+        .route("/settings/play/token", post(settings::export_play))
         .route("/check", post(settings::check))
         .route(
             "/profiles/{id}",

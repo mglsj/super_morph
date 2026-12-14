@@ -129,6 +129,31 @@ pub async fn delete_play(_: AdminSession, State(state): State<AppState>) -> ApiR
     Ok(Json(view(&state).await?))
 }
 
+/// The Google Play account with its token, to sign in elsewhere with it.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct PlayToken {
+    pub email: String,
+    /// The lasting AAS token the one-time oauth_token was exchanged for
+    /// (apkeep's `--aas-token`, gplaydl and similar take it).
+    pub aas_token: String,
+    pub device: String,
+}
+
+/// A POST, not a GET: the token is never in a cacheable or prefetched
+/// response, and the CSRF check applies.
+pub async fn export_play(_: AdminSession, State(state): State<AppState>) -> ApiResult<Json<PlayToken>> {
+    let account = settings::play_account(&state.db, &state.secrets)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tracing::info!("the Google Play token was exported");
+    Ok(Json(PlayToken {
+        email: account.email,
+        aas_token: account.aas_token,
+        device: account.device,
+    }))
+}
+
 /// Runs an update check now.
 pub async fn check(_: AdminSession, State(state): State<AppState>) -> ApiResult<Json<CheckReport>> {
     Ok(Json(automation::check(&state).await?))

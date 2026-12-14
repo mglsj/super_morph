@@ -78,7 +78,8 @@
 						{b.profile_name}
 						{#if b.app_version}<span class="text-muted-foreground font-normal">{b.app_version}</span>{/if}
 					</div>
-					<div class="text-muted-foreground truncate text-sm">
+					<!-- contain: a long one-line error must not widen the page to its own length. -->
+					<div class="text-muted-foreground truncate text-sm [contain:inline-size]">
 						{#if b.status === 'failed' && b.error}
 							{b.error}
 						{:else}

@@ -139,7 +139,7 @@
 								{#if f.is_bundle}<Badge variant="outline">split</Badge>{/if}
 								{#if f.origin !== 'upload'}<Badge variant="outline">{ORIGIN_LABELS[f.origin]}</Badge>{/if}
 							</div>
-							<div class="text-muted-foreground truncate text-xs">
+							<div class="text-muted-foreground truncate text-xs [contain:inline-size]">
 								{f.original_name} · {formatBytes(f.size)} · {f.architectures.join(', ')} · {timeAgo(f.uploaded_at)}
 							</div>
 						</div>

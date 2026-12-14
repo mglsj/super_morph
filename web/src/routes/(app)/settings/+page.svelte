@@ -11,6 +11,7 @@
 	import DesktopCard from '#lib/components/settings/desktop-card.svelte';
 	import KeysCard from '#lib/components/settings/keys-card.svelte';
 	import BackupCard from '#lib/components/settings/backup-card.svelte';
+	import PlayTokenDialog from '#lib/components/settings/play-token-dialog.svelte';
 	import type { KeystoreStatus } from '#lib/api/gen/KeystoreStatus.js';
 	import { api } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
@@ -200,7 +201,10 @@
 							As a {settings.play_devices.find((d) => d.id === settings.play?.device)?.label ?? settings.play.device}
 						</div>
 					</div>
-					<Button variant="outline" onclick={() => (removeOpen = true)}>Remove</Button>
+					<div class="flex flex-wrap gap-2">
+						<PlayTokenDialog />
+						<Button variant="outline" onclick={() => (removeOpen = true)}>Remove</Button>
+					</div>
 				</div>
 			{:else}
 				<form class="grid gap-4" onsubmit={connect}>

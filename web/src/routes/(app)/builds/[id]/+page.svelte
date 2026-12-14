@@ -5,6 +5,9 @@
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
 	import BuildStatus from '#lib/components/builds/build-status.svelte';
+	import BuildStep from '#lib/components/builds/build-step.svelte';
+	import CopyButton from '#lib/components/app/copy-button.svelte';
+	import { logText, parseSteps, pendingSteps, stepSeconds, stepStatus } from '#lib/build-log.js';
 	import { api } from '#lib/api/client.js';
 	import { buildDuration, downloadUrl, formatDuration, isActive } from '#lib/builds.js';
 	import { onServerEvent } from '#lib/events.js';
@@ -24,9 +27,12 @@
 
 	let build = $state<BuildView>(null!);
 	let log = $state<string[]>([]);
+	/** Steps the reader opened or closed; the rest open while running or failed. */
+	let toggled = $state<Record<string, boolean>>({});
 	$effect.pre(() => {
 		build = data.build;
 		log = data.log;
+		toggled = {};
 	});
 
 	let now = $state(Date.now());
@@ -53,13 +59,8 @@
 		});
 	});
 
-	// Follow the log while the reader is at its end.
-	let logBox = $state<HTMLElement>();
-	let follow = $state(true);
-	$effect(() => {
-		void log.length;
-		if (follow && logBox) logBox.scrollTop = logBox.scrollHeight;
-	});
+	const steps = $derived(parseSteps(log));
+	const upcoming = $derived(isActive(build.status) ? pendingSteps(steps) : []);
 
 	const duration = $derived(buildDuration(build, now));
 	const url = $derived(downloadUrl(build));
@@ -180,6 +181,32 @@
 		</Card.Content>
 	</Card.Root>
 
+	<section class="grid gap-2">
+		<div class="flex items-center justify-between gap-2">
+			<h2 class="text-lg font-semibold tracking-tight">Steps</h2>
+			{#if log.length}<CopyButton text={() => logText(steps)} label="Copy log" />{/if}
+		</div>
+		<div class="divide-y overflow-hidden rounded-lg border">
+			{#each steps as s, i (s.name)}
+				{@const status = stepStatus(i, steps.length, build.status)}
+				<BuildStep
+					name={s.name}
+					lines={s.lines}
+					{status}
+					seconds={stepSeconds(steps, i, build.finished_at, now)}
+					open={toggled[s.name] ?? (s.start === null || status === 'running' || status === 'failed')}
+					onopenchange={(o) => (toggled[s.name] = o)}
+				/>
+			{/each}
+			{#each upcoming as name (name)}
+				<BuildStep {name} lines={[]} status="pending" seconds={null} open={false} onopenchange={() => {}} />
+			{/each}
+			{#if steps.length === 0 && upcoming.length === 0}
+				<p class="text-muted-foreground px-4 py-3 text-sm">No log.</p>
+			{/if}
+		</div>
+	</section>
+
 	{#if build.plan}
 		{@const applied = new Set(build.report?.applied_patches ?? [])}
 		<Card.Root>
@@ -211,18 +238,6 @@
 		</Card.Root>
 	{/if}
 
-	<section class="grid gap-2">
-		<h2 class="text-lg font-semibold tracking-tight">Log</h2>
-		<pre
-			bind:this={logBox}
-			onscroll={(e) => {
-				const el = e.currentTarget;
-				follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-			}}
-			class="bg-muted/50 max-h-[32rem] overflow-auto rounded-lg border p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap">{#if log.length === 0}<span
-					class="text-muted-foreground">{build.status === 'queued' ? 'Waiting for the build to start…' : 'No log.'}</span
-				>{:else}{log.join('\n')}{/if}</pre>
-	</section>
 </div>
 
 <ConfirmDialog

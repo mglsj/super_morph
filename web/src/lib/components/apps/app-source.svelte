@@ -54,8 +54,12 @@
 		versions.versions.filter((v) => v.patch_count > 0 || v.stored || targets.includes(v.version))
 	);
 	const shown = $derived(showAll ? versions.versions : relevant);
-	/** The version to look for on APKMirror: the target when all profiles share one, else any. */
-	const mirrorVersion = $derived(targets.length === 1 ? targets[0] : null);
+	/**
+	 * The version to look for on APKMirror: the bundle's recommended one while it isn't
+	 * stored (it's the one worth getting), else the target when all profiles share one.
+	 */
+	const recommended = $derived(versions.versions.find((v) => v.recommended && !v.stored)?.version ?? null);
+	const mirrorVersion = $derived(recommended ?? (targets.length === 1 ? targets[0] : null));
 
 	async function setSource(value: string) {
 		const updated = await withToast(() => api().updateApp(app.id, { apk_source: value as ApkSource }));
@@ -125,7 +129,13 @@
 				target="_blank"
 				rel="noopener noreferrer"
 			>
-				{mirrorVersion ? `Find ${mirrorVersion} on APKMirror` : 'Find on APKMirror'}
+				{#if !mirrorVersion}
+					Find on APKMirror
+				{:else if mirrorVersion === recommended}
+					Find recommended {mirrorVersion} on APKMirror
+				{:else}
+					Find {mirrorVersion} on APKMirror
+				{/if}
 				<ExternalLink data-icon="inline-end" />
 			</Button>
 		</div>
@@ -143,7 +153,7 @@
 			<div class="min-w-0 flex-1">
 				<div class="font-medium">Signing key</div>
 				{#if app.signer_sha256}
-					<div class="text-muted-foreground truncate font-mono text-xs" title={app.signer_sha256}>
+					<div class="text-muted-foreground truncate font-mono text-xs [contain:inline-size]" title={app.signer_sha256}>
 						SHA-256 {app.signer_sha256}
 					</div>
 				{:else}
@@ -183,7 +193,20 @@
 							{#if v.stored}<Badge variant="secondary">stored</Badge>{/if}
 							{#each v.stores as store (store)}<Badge variant="outline">{STORE_LABELS[store]}</Badge>{/each}
 							{#if !v.stored && v.stores.length === 0}
-								<span class="text-muted-foreground text-xs">not available</span>
+								<span class="text-muted-foreground ml-auto flex shrink-0 items-center gap-1 text-xs">
+									not available ·
+									<Button
+										variant="ghost"
+										size="xs"
+										class="-mr-2"
+										href={apkMirrorUrl(app.package_name, v.version)}
+										target="_blank"
+										rel="noopener noreferrer"
+										aria-label="Find {v.version} on APKMirror"
+									>
+										APKMirror <ExternalLink data-icon="inline-end" />
+									</Button>
+								</span>
 							{/if}
 						</div>
 					{/each}

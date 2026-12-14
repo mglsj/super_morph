@@ -22,6 +22,7 @@ import type { NewProfile } from './gen/NewProfile.js';
 import type { NewSource } from './gen/NewSource.js';
 import type { OptionFileView } from './gen/OptionFileView.js';
 import type { PlaySignIn } from './gen/PlaySignIn.js';
+import type { PlayToken } from './gen/PlayToken.js';
 import type { ProfileSelection } from './gen/ProfileSelection.js';
 import type { ProfileUpdate } from './gen/ProfileUpdate.js';
 import type { ProfileView } from './gen/ProfileView.js';
@@ -153,6 +154,7 @@ export const api = (fetchFn: Fetch = fetch) => ({
 	setBuildSettings: (b: BuildSettings) => request<SettingsView>(fetchFn, 'PUT', '/settings/builds', b),
 	setPlay: (p: PlaySignIn) => request<SettingsView>(fetchFn, 'PUT', '/settings/play', p),
 	removePlay: () => request<SettingsView>(fetchFn, 'DELETE', '/settings/play'),
+	exportPlay: () => request<PlayToken>(fetchFn, 'POST', '/settings/play/token'),
 	check: () => request<CheckReport>(fetchFn, 'POST', '/check'),
 	setRepoSettings: (r: RepoSettings) => request<RepoSettings>(fetchFn, 'PUT', '/settings/repo', r),
 

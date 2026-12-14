@@ -144,6 +144,24 @@ async fn builds_the_target_version_and_serves_it() {
         .map(|l| l.as_str().unwrap())
         .collect();
     assert!(log.contains(&"INFO: patching"), "{log:?}");
+    // Steps, in order, each a marker with its start time.
+    let phases: Vec<&str> = log
+        .iter()
+        .filter_map(|l| l.strip_prefix("::phase::"))
+        .map(|l| l.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "Set up",
+            "Get the APK",
+            "Choose patches",
+            "Prepare",
+            "Patch",
+            "Sign",
+            "Publish"
+        ]
+    );
 
     // Public, without a session.
     let d = t.call("GET", "/api/public/downloads", None, None).await;
@@ -521,4 +539,36 @@ async fn build_routes_need_a_session() {
             "{method} {path}"
         );
     }
+}
+
+#[tokio::test]
+async fn needs_the_build_the_bundle_pins() {
+    // One version name, several builds: the patches want version code 7.
+    let pinned = |name: &str| {
+        let mut p = yt_patch(name, true, json!([]));
+        p["compatiblePackages"][0]["targets"][0]["versionCodes"] = json!({"ARM64_V8A": 7});
+        p
+    };
+    let (t, c, app, p) = ready(json!([pinned("Hide ads"), pinned("Theme")])).await;
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "failed");
+    assert_eq!(b["missing_apk"], "20.1.0");
+    let error = b["error"].as_str().unwrap();
+    assert!(error.contains("version code 20001000"), "{error}");
+    assert!(error.contains("version code 7 (arm64-v8a)"), "{error}");
+
+    let right = json!({"packageName": YOUTUBE, "versionName": "20.1.0", "versionCode": 7});
+    let up = t
+        .upload(
+            &format!("/api/apps/{app}/apks"),
+            "yt.apk",
+            right.to_string().as_bytes(),
+            &c,
+        )
+        .await;
+    assert_eq!(up.status, StatusCode::OK, "{:?}", up.body);
+    // Newer by upload and lower by code, it still wins: it's the build the patches want.
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "succeeded", "{b}");
+    assert_eq!(b["apk_file_id"], up.body["id"]);
 }

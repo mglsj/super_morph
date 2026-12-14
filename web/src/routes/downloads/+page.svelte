@@ -157,7 +157,7 @@
 							<div class="text-muted-foreground text-xs">
 								{formatBytes(d.size)} · built {timeAgo(d.built_at)}
 							</div>
-							<div class="text-muted-foreground truncate font-mono text-xs" title="SHA-256">{d.sha256}</div>
+							<div class="text-muted-foreground truncate font-mono text-xs [contain:inline-size]" title="SHA-256">{d.sha256}</div>
 						</div>
 						{#if repoApp(d.build_id)}
 							{@const link = repoApp(d.build_id)?.obtainium_link ?? ''}
