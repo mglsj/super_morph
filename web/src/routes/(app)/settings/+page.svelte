@@ -19,6 +19,7 @@
 	import type { Automation } from '#lib/api/gen/Automation.js';
 	import type { RepoSettings } from '#lib/api/gen/RepoSettings.js';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Store from '@lucide/svelte/icons/store';
 	import Package from '@lucide/svelte/icons/package';
 
@@ -105,14 +106,14 @@
 <div class="mx-auto grid max-w-3xl gap-6">
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
-		<p class="text-muted-foreground text-sm">
+		<p class="text-muted-foreground mt-1 text-sm">
 			Update checks, builds, the Google Play account, the F-Droid repo, signing keys and backups.
 		</p>
 	</div>
 
 	<Card.Root>
 		<Card.Header>
-			<Card.Title>Update checks</Card.Title>
+			<Card.Title class="flex items-center gap-2"><CalendarClock class="size-4" /> Update checks</Card.Title>
 			<Card.Description>
 				Looks for new patch bundle releases and app versions, and builds the profiles whose target version or
 				bundles changed. A failed build is retried only after something changes again.

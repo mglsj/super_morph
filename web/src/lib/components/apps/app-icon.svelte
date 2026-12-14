@@ -7,7 +7,8 @@
 		src,
 		class: className
 	}: { name: string; color: string | null; src?: string | null; class?: string } = $props();
-	let failed = $state(false);
+	// Set when the picture can't load; a new `src` gets its own chance.
+	let failed = $derived((void src, false));
 </script>
 
 {#if src && !failed}

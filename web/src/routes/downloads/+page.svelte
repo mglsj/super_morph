@@ -53,7 +53,7 @@
 	<div class="flex flex-wrap items-start justify-between gap-4">
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
-			<p class="text-muted-foreground text-sm">The latest patched build of each app.</p>
+			<p class="text-muted-foreground mt-1 text-sm">The latest patched build of each app.</p>
 		</div>
 		{#if data.signedIn}
 			<Button variant="outline" href="/"><LayoutDashboard data-icon="inline-start" /> Dashboard</Button>

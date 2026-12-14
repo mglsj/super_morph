@@ -5,7 +5,8 @@
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import OptionEditor from './option-editor.svelte';
 	import VersionBadges from '#lib/components/patches/version-badges.svelte';
-	import { targetsFor } from '#lib/patches.js';
+	import { targetsFor, targetsKey } from '#lib/patches.js';
+	import type { AppTarget } from '#lib/api/gen/AppTarget.js';
 	import { sameValue } from '#lib/selection.js';
 	import type { OptionFileView } from '#lib/api/gen/OptionFileView.js';
 	import type { PatchState } from '#lib/api/gen/PatchState.js';
@@ -24,7 +25,8 @@
 		targetVersion,
 		skipped,
 		profileId,
-		missingRequired
+		missingRequired,
+		shared
 	}: {
 		patch: PatchState;
 		selected: boolean;
@@ -38,6 +40,8 @@
 		skipped: boolean;
 		profileId: number;
 		missingRequired: boolean;
+		/** Versions the section header already shows; rows with the same list don't repeat them. */
+		shared?: AppTarget[];
 	} = $props();
 
 	const info = $derived(patch.info);
@@ -45,6 +49,7 @@
 	const changedCount = $derived(info.options.filter((o) => !sameValue(values[o.key], o.default)).length);
 	const warnings = $derived(patch.options.filter((o) => o.warning).length);
 	const targets = $derived(targetsFor(info, packageName));
+	const ownVersions = $derived(!shared || targetsKey(targets) !== targetsKey(shared));
 	let open = $state(false);
 	$effect.pre(() => {
 		if (missingRequired) open = true;
@@ -72,7 +77,7 @@
 				{/if}
 			</div>
 			{#if info.description}<p class="text-muted-foreground text-sm">{info.description}</p>{/if}
-			{#if info.compatiblePackages}
+			{#if info.compatiblePackages && ownVersions}
 				<div class="flex flex-wrap items-center gap-1.5 text-xs">
 					<VersionBadges {targets} highlight={targetVersion} />
 				</div>

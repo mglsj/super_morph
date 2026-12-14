@@ -7,6 +7,7 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
+	import { appIconUrl } from '#lib/apps.js';
 	import ProfileSettings from '#lib/components/apps/profile-settings.svelte';
 	import NewProfileDialog from '#lib/components/apps/new-profile-dialog.svelte';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
@@ -95,10 +96,10 @@
 	</a>
 
 	<div class="flex flex-wrap items-center gap-4">
-		<AppIcon name={data.app.name} color={data.app.icon_color} class="size-14 text-xl" />
+		<AppIcon name={data.app.name} color={data.app.icon_color} src={appIconUrl(data.app)} class="size-14 text-xl" />
 		<div class="min-w-0 flex-1">
 			<h1 class="text-2xl font-semibold tracking-tight">{data.app.name}</h1>
-			<p class="text-muted-foreground font-mono text-sm">{data.app.package_name}</p>
+			<p class="text-muted-foreground mt-1 font-mono text-sm">{data.app.package_name}</p>
 		</div>
 		<ConfirmDialog
 			bind:open={deleteApp}

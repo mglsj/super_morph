@@ -62,7 +62,8 @@ function selection(patches: PatchState[]): ProfileSelection {
 			apk_source: 'upload',
 			signer_sha256: null,
 			checked_at: null,
-			check_error: null
+			check_error: null,
+			has_icon: false
 		},
 		profile: {
 			id: 1,

@@ -27,7 +27,7 @@
 <div class="mx-auto grid max-w-5xl gap-6">
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Builds</h1>
-		<p class="text-muted-foreground text-sm">
+		<p class="text-muted-foreground mt-1 text-sm">
 			{#if data.app}
 				Builds of {data.app.name}. <a class="underline" href="/builds">Show all</a>
 			{:else}

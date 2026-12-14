@@ -9,7 +9,8 @@
 	import Clock from '@lucide/svelte/icons/clock';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
-	let { status }: { status: BuildStatus } = $props();
+	/** `quiet`: in a list, where most builds succeed, success is muted so failures and running builds stand out. */
+	let { status, quiet = false }: { status: BuildStatus; quiet?: boolean } = $props();
 
 	const look = {
 		queued: { icon: Clock, class: 'text-muted-foreground' },
@@ -18,7 +19,7 @@
 		failed: { icon: CircleX, class: 'border-destructive/40 text-destructive' },
 		cancelled: { icon: CircleSlash, class: 'text-muted-foreground' }
 	} as const;
-	const l = $derived(look[status]);
+	const l = $derived(quiet && status === 'succeeded' ? { ...look.succeeded, class: 'text-muted-foreground' } : look[status]);
 </script>
 
 <Badge variant="outline" class={l.class}>

@@ -63,3 +63,25 @@ export function showValue(v: unknown): string {
 	if (typeof v === 'string') return v === '' ? '""' : v;
 	return JSON.stringify(v);
 }
+
+/** Identity of a target list, to compare patches' lists. */
+export const targetsKey = (t: AppTarget[] | null) =>
+	t === null ? '*' : t.map((v) => `${v.version}${v.isExperimental ? '~' : ''}`).join(',');
+
+/**
+ * The version list most of a bundle's app patches share for `pkg`, so the page
+ * can say it once and badge only the patches that differ. Undefined when no
+ * list is shared by more than half of them.
+ */
+export function sharedTargets(infos: PatchInfo[], pkg: string): AppTarget[] | undefined {
+	const lists = infos.filter((p) => !isUniversal(p) && appliesTo(p, pkg)).map((p) => targetsFor(p, pkg));
+	const counts = new Map<string, { n: number; list: AppTarget[] | null }>();
+	for (const list of lists) {
+		const k = targetsKey(list);
+		const c = counts.get(k) ?? { n: 0, list };
+		c.n++;
+		counts.set(k, c);
+	}
+	const best = [...counts.values()].sort((a, b) => b.n - a.n)[0];
+	return best && best.list && best.n > 1 && best.n * 2 > lists.length ? best.list : undefined;
+}

@@ -98,6 +98,7 @@ pub fn router() -> Router<AppState> {
         .route("/apps/{id}/signer", delete(apps::clear_signer))
         .route("/apps/{id}/versions", get(apps::app_versions))
         .route("/apps/{id}/check", post(apps::check_app))
+        .route("/apps/{id}/icon", get(apps::icon))
         .route("/settings", get(settings::get))
         .route("/settings/automation", put(settings::set_automation))
         .route("/settings/builds", put(settings::set_builds))

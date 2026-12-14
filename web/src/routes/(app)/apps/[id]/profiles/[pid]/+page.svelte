@@ -7,12 +7,14 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
+	import { appIconUrl } from '#lib/apps.js';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
 	import SelectorPatch from '#lib/components/selector/selector-patch.svelte';
 	import { api } from '#lib/api/client.js';
 	import { withToast } from '#lib/toast.js';
 	import { plural } from '#lib/format.js';
-	import { groupPatches, matchesQuery } from '#lib/patches.js';
+	import { groupPatches, matchesQuery, sharedTargets } from '#lib/patches.js';
+	import VersionBadges from '#lib/components/patches/version-badges.svelte';
 	import {
 		draftFrom,
 		isDirty,
@@ -137,10 +139,10 @@
 	</a>
 
 	<div class="flex flex-wrap items-center gap-4">
-		<AppIcon name={sel.app.name} color={sel.app.icon_color} class="size-12" />
+		<AppIcon name={sel.app.name} color={sel.app.icon_color} src={appIconUrl(sel.app)} class="size-12" />
 		<div class="min-w-0 flex-1">
 			<h1 class="text-2xl font-semibold tracking-tight">Patches</h1>
-			<p class="text-muted-foreground text-sm">
+			<p class="text-muted-foreground mt-1 text-sm">
 				{sel.app.name} · {sel.profile.name} · version {sel.target_version ?? 'any'}
 			</p>
 		</div>
@@ -191,9 +193,12 @@
 					bind:value={query}
 				/>
 			</search>
-			<span class="text-muted-foreground text-sm tabular-nums">{stats.selected} of {stats.total} selected</span>
-			<Button variant="outline" disabled={!dirty || saving} onclick={() => load(sel)}>Discard</Button>
-			<Button disabled={!dirty || saving} onclick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+			<!-- One group, so Save never wraps away from Discard. -->
+			<div class="flex items-center gap-3">
+				<span class="text-muted-foreground text-sm tabular-nums">{stats.selected} of {stats.total} selected</span>
+				<Button variant="outline" disabled={!dirty || saving} onclick={() => load(sel)}>Discard</Button>
+				<Button disabled={!dirty || saving} onclick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+			</div>
 		</div>
 		<Tabs.Root value={filter} onValueChange={(v) => (filter = v as SelectorFilter)}>
 			<Tabs.List>
@@ -210,12 +215,24 @@
 	</div>
 
 	{#each sel.sources as s (s.source_id)}
+		<!-- The versions most patches share, said once here; rows badge only where they differ. -->
+		{@const shared = sharedTargets(
+			s.resolved.patches.map((p) => p.info),
+			sel.app.package_name
+		)}
 		<section class="grid gap-3">
-			<div class="flex flex-wrap items-baseline justify-between gap-2">
-				<h2 class="text-lg font-semibold">
-					{s.source_name}
-					{#if s.bundle_version}<span class="text-muted-foreground text-sm font-normal">{s.bundle_version}</span>{/if}
-				</h2>
+			<div class="flex flex-wrap items-start justify-between gap-2">
+				<div class="grid gap-1">
+					<h2 class="text-lg font-semibold">
+						{s.source_name}
+						{#if s.bundle_version}<span class="text-muted-foreground text-sm font-normal">{s.bundle_version}</span>{/if}
+					</h2>
+					{#if shared}
+						<div class="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+							Most patches support <VersionBadges targets={shared} highlight={sel.target_version} />
+						</div>
+					{/if}
+				</div>
 				{#if s.bundle_version}
 					<div class="flex gap-1">
 						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'defaults')}>Defaults</Button>
@@ -233,7 +250,7 @@
 				{#each shownSections(s) as group (group.title)}
 					<div class="grid gap-1">
 						{#if group.title}
-							<h3 class="text-muted-foreground px-1 text-xs font-medium tracking-wide uppercase">
+							<h3 class="text-muted-foreground px-1 text-sm font-medium">
 								{group.title}
 								<Badge variant="secondary" class="ml-1">{group.patches.length}</Badge>
 							</h3>
@@ -252,6 +269,7 @@
 									skipped={isSkipped(patch, sel)}
 									profileId={sel.profile.id}
 									missingRequired={missing.has(patchKey(s.source_id, patch.info.name))}
+									{shared}
 								/>
 							{/each}
 						</div>

@@ -9,4 +9,8 @@ signer_sha256: string | null,
 /**
  * When the stores were last asked for versions, and why that failed.
  */
-checked_at: number | null, check_error: string | null, };
+checked_at: number | null, check_error: string | null, 
+/**
+ * A build has an icon taken from its APK, served at `/api/apps/<id>/icon`.
+ */
+has_icon: boolean, };

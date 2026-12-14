@@ -15,7 +15,7 @@
 <div class="mx-auto grid max-w-5xl gap-6">
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Dashboard</h1>
-		<p class="text-muted-foreground text-sm">Latest builds and the key they are signed with.</p>
+		<p class="text-muted-foreground mt-1 text-sm">Latest builds and the key they are signed with.</p>
 	</div>
 
 	{#if data.appCount === 0}

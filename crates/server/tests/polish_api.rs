@@ -509,3 +509,23 @@ async fn version_codes_stay_above_deleted_builds() {
     // Its builds are gone, but phones may have their code.
     assert_eq!(build(&t, &c, second).await["version_code"], top + 1);
 }
+
+#[tokio::test]
+async fn admin_pages_get_the_app_icon_from_a_build() {
+    let (t, c, app, profile) = ready().await;
+    let r = t.call("GET", &format!("/api/apps/{app}"), None, Some(&c)).await;
+    assert_eq!(r.body["has_icon"], false);
+    let (status, ..) = t.get_raw_as(&format!("/api/apps/{app}/icon"), &c).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    build(&t, &c, profile).await;
+    let r = t.call("GET", "/api/apps", None, Some(&c)).await;
+    assert_eq!(r.body[0]["has_icon"], true);
+    let (status, headers, got) = t.get_raw_as(&format!("/api/apps/{app}/icon"), &c).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[axum::http::header::CONTENT_TYPE], "image/png");
+    assert_eq!(got, format!("icon:{YOUTUBE}").into_bytes());
+    // Admin only, unlike the repo's copy.
+    let (status, ..) = t.get_raw(&format!("/api/apps/{app}/icon")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

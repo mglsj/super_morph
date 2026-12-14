@@ -89,7 +89,7 @@
 						{/if}
 					</div>
 				</a>
-				<BuildStatus status={b.status} />
+				<BuildStatus status={b.status} quiet />
 				<div class="flex gap-1">
 					{#if url}
 						<Button variant="ghost" size="icon" href={url} download aria-label="Download {b.artifact_name}">

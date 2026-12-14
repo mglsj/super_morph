@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchesQuery, sections, showValue, targetsFor } from './patches.js';
+import { matchesQuery, sections, sharedTargets, showValue, targetsFor, targetsKey } from './patches.js';
 import type { PatchInfo } from './api/gen/PatchInfo.js';
 
 function patch(name: string, pkgs: string[] | null, extra: Partial<PatchInfo> = {}): PatchInfo {
@@ -81,5 +81,25 @@ describe('helpers', () => {
 		expect(showValue('abc')).toBe('abc');
 		expect(showValue(true)).toBe('true');
 		expect(showValue(['a', 'b'])).toBe('["a","b"]');
+	});
+});
+
+describe('sharedTargets', () => {
+	const withVersions = (name: string, versions: string[]) => {
+		const p = patch(name, ['yt']);
+		p.compatiblePackages![0].targets = versions.map((version) => ({
+			version, versionCodes: null, isExperimental: false, minSdk: null, description: null
+		}));
+		return p;
+	};
+
+	it('finds the list most app patches share, ignoring universal ones', () => {
+		const ps = [withVersions('A', ['2', '1']), withVersions('B', ['2', '1']), withVersions('C', ['1']), patch('U', null)];
+		expect(targetsKey(sharedTargets(ps, 'yt') ?? null)).toBe('2,1');
+	});
+
+	it('gives nothing when no list is shared by most', () => {
+		expect(sharedTargets([withVersions('A', ['2']), withVersions('B', ['1'])], 'yt')).toBeUndefined();
+		expect(sharedTargets([withVersions('A', ['2'])], 'yt')).toBeUndefined();
 	});
 });
