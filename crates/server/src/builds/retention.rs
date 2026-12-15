@@ -45,26 +45,25 @@ pub async fn prune(state: &AppState) -> anyhow::Result<Pruned> {
     }
     delete_files(state, BuildFiles::keys(old)).await;
 
-    let apks: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, file_key FROM apk_file f
-         WHERE origin != ? AND NOT EXISTS (SELECT 1 FROM build WHERE apk_file_id = f.id)",
+    // Select and delete under one write lock, so an APK queued in
+    // the meantime cannot be silently detached from its build.
+    let apks: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM apk_file WHERE origin != ?
+         AND NOT EXISTS (SELECT 1 FROM build WHERE apk_file_id = apk_file.id)
+         RETURNING file_key",
     )
     .bind(ApkOrigin::Upload)
     .fetch_all(&state.db)
     .await?;
-    for (id, key) in &apks {
-        sqlx::query("DELETE FROM apk_file WHERE id = ?")
-            .bind(id)
-            .execute(&state.db)
-            .await?;
-        if let Err(e) = state.storage.delete(key).await {
-            tracing::warn!(error = ?e, key, "could not delete APK file");
-        }
-    }
     let pruned = Pruned {
         builds,
         apks: apks.len(),
     };
+    for key in apks {
+        if let Err(e) = state.storage.delete(&key).await {
+            tracing::warn!(error = ?e, key, "could not delete APK file");
+        }
+    }
     if pruned != Pruned::default() {
         tracing::info!(builds = pruned.builds, apks = pruned.apks, "deleted old builds");
     }

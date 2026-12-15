@@ -1,7 +1,7 @@
 import { api } from '#lib/api/client.js';
 
-/** How many recent builds the dashboard shows. */
-export const _RECENT = 8;
+/** Bound the history used for dashboard metrics and activity. */
+export const _RECENT = 30;
 
 export async function load({ fetch }) {
 	const client = api(fetch);
@@ -10,5 +10,5 @@ export async function load({ fetch }) {
 		client.keystore(),
 		client.apps()
 	]);
-	return { builds, keystore, appCount: apps.length };
+	return { builds, keystore, appCount: apps.length, profileCount: apps.reduce((n, app) => n + app.profiles.length, 0) };
 }

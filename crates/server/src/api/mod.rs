@@ -74,7 +74,7 @@ pub fn router() -> Router<AppState> {
         .route("/setup", post(auth::setup))
         .route(
             "/setup/restore",
-            post(backup::restore).layer(DefaultBodyLimit::max(crate::backup::MAX_BACKUP_BYTES)),
+            post(backup::restore).layer(DefaultBodyLimit::max(crate::backup::MAX_BACKUP_BYTES + 64 * 1024)),
         )
         .route("/backup", post(backup::export))
         .route("/tools/desktop", get(tools::desktop))

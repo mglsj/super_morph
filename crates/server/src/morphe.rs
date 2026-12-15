@@ -253,7 +253,9 @@ impl DesktopJar {
     }
 
     pub async fn path(&self) -> anyhow::Result<PathBuf> {
-        Ok(self.active().await?.0)
+        // Previously installed jars and custom overrides may be relative
+        // to the server, while the patch command runs in a job directory.
+        Ok(std::path::absolute(self.active().await?.0)?)
     }
 
     /// The jar and its version.

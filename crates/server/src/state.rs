@@ -91,11 +91,14 @@ impl AppState {
     }
 
     async fn build(
-        config: Config,
+        mut config: Config,
         db: SqlitePool,
         services: Services,
         desktop: Arc<DesktopJar>,
     ) -> anyhow::Result<Self> {
+        // The patcher changes working directory. All paths derived from
+        // the data root, including file options in JSON, must survive it.
+        config.data_dir = std::path::absolute(&config.data_dir)?;
         let storage = match &config.s3 {
             Some(s3) => Storage::s3(s3)?,
             None => Storage::local(&config.files_dir())?,

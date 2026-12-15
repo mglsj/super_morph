@@ -14,6 +14,7 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Search from '@lucide/svelte/icons/search';
 
+	let { sidebar = false }: { sidebar?: boolean } = $props();
 	let open = $state(false);
 	let query = $state('');
 	let available = $state<AvailablePackage[] | null>(null);
@@ -59,7 +60,11 @@
 <Dialog.Root bind:open onOpenChange={load}>
 	<Dialog.Trigger>
 		{#snippet child({ props })}
-			<Button {...props}><Plus data-icon="inline-start" /> Add app</Button>
+			<Button {...props} aria-label="Add app" title="Add app"
+				class={sidebar ? 'h-11 w-full justify-start gap-2 group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:p-2 md:h-9' : ''}>
+				<Plus data-icon="inline-start" />
+				<span class="group-data-[collapsible=icon]:hidden">Add app</span>
+			</Button>
 		{/snippet}
 	</Dialog.Trigger>
 	<Dialog.Content class="sm:max-w-lg">

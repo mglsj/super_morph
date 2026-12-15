@@ -2,7 +2,14 @@
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import BuildList from '#lib/components/builds/build-list.svelte';
-	import { timeAgo } from '#lib/format.js';
+	import BuildActivity from '#lib/components/builds/build-activity.svelte';
+	import Smartphone from '@lucide/svelte/icons/smartphone';
+	import Hammer from '@lucide/svelte/icons/hammer';
+	import CircleCheck from '@lucide/svelte/icons/circle-check';
+	import CircleX from '@lucide/svelte/icons/circle-x';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import { isActive } from '#lib/builds.js';
+	import { plural, timeAgo } from '#lib/format.js';
 	import type { BuildView } from '#lib/api/gen/BuildView.js';
 	import { _RECENT } from './+page.js';
 	import KeyRound from '@lucide/svelte/icons/key-round';
@@ -10,13 +17,31 @@
 	let { data } = $props();
 
 	let builds = $derived<BuildView[]>(data.builds);
+	const succeeded = $derived(builds.filter(b => b.status === 'succeeded').length);
+	const failed = $derived(builds.filter(b => b.status === 'failed').length);
+	const active = $derived(builds.filter(b => isActive(b.status)).length);
+	const cards = $derived([
+		{ label: 'Apps', value: data.appCount, icon: Smartphone, detail: plural(data.profileCount, 'build profile') },
+		{ label: 'Recent builds', value: builds.length, icon: Hammer, detail: active ? `${active} queued or running` : builds.length === _RECENT ? `Latest ${_RECENT} only` : 'No active builds' },
+		{ label: 'Succeeded', value: succeeded, icon: CircleCheck, detail: succeeded + failed ? `${Math.round(100 * succeeded / (succeeded + failed))}% success rate` : 'No results yet' },
+		{ label: 'Failed', value: failed, icon: CircleX, detail: failed ? 'Check build logs' : builds.length ? 'No recent failures' : 'No builds yet' }
+	]);
 </script>
 
-<div class="mx-auto grid max-w-5xl gap-6">
-	<div>
-		<h1 class="text-2xl font-semibold tracking-tight">Dashboard</h1>
-		<p class="text-muted-foreground mt-1 text-sm">Latest builds and the key they are signed with.</p>
-	</div>
+<div class="mx-auto grid max-w-screen-2xl min-w-0 grid-cols-1 gap-5 lg:gap-6">
+	<h1 class="sr-only">Dashboard</h1>
+	<section aria-label="Overview" class="grid grid-cols-2 gap-3 @3xl/main:grid-cols-4 lg:gap-4">
+		{#each cards as card}
+			<Card.Root class="from-primary/5 to-card dark:from-primary/10 gap-1 bg-gradient-to-t p-4 shadow-xs lg:p-5">
+				<div class="text-muted-foreground flex items-center justify-between gap-1 text-sm">
+					{card.label}
+					<card.icon class="hidden size-4 shrink-0 @sm/main:block" />
+				</div>
+				<div class="text-2xl font-semibold tracking-tight tabular-nums lg:text-3xl">{card.value}</div>
+				<div class="text-muted-foreground mt-2 text-xs">{card.detail}</div>
+			</Card.Root>
+		{/each}
+	</section>
 
 	{#if data.appCount === 0}
 		<Card.Root>
@@ -27,12 +52,14 @@
 		</Card.Root>
 	{/if}
 
-	<section class="grid gap-3">
+	<BuildActivity {builds} limit={_RECENT} />
+
+	<section class="grid min-w-0 grid-cols-1 gap-3">
 		<div class="flex items-center justify-between">
 			<h2 class="text-lg font-semibold tracking-tight">Recent builds</h2>
-			<Button variant="ghost" size="sm" href="/builds">All builds</Button>
+			<Button variant="outline" size="sm" href="/builds">All builds <ArrowRight /></Button>
 		</div>
-		<BuildList bind:builds filter={{ limit: _RECENT }} />
+		<BuildList bind:builds visibleRows={8} filter={{ limit: _RECENT }} />
 	</section>
 
 	<Card.Root>

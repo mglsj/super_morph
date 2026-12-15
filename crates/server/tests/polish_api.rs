@@ -548,3 +548,114 @@ async fn pages_are_revalidated_and_build_files_cached() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable");
 }
+
+#[tokio::test]
+async fn missing_signing_file_aborts_backup() {
+    let (t, c, _, p) = ready().await;
+    build(&t, &c, p).await;
+    t.state.storage.delete("keystores/apk.keystore").await.unwrap();
+    let (status, _, _) = t.post_raw("/api/backup", json!({"passphrase":"test backup"}), &c).await;
+    assert!(!status.is_success());
+    let keys = t.call("GET", "/api/keystore", None, Some(&c)).await;
+    assert!(keys.body["apk"]["backed_up_at"].is_null());
+}
+
+#[tokio::test]
+async fn restore_cleanup_failure_leaves_setup_retryable() {
+    let (t, c, _, p) = ready().await;
+    build(&t, &c, p).await;
+    assert_eq!(t.get_raw("/api/public/repo").await.0, 200);
+    let (_, _, zip) = t.post_raw("/api/backup", json!({"passphrase":"test backup"}), &c).await;
+    let n = spawn().await;
+    // A phone may have opened the public repo before the admin restored a backup.
+    let (status, _, before) = n.get_raw("/api/public/repo").await;
+    assert_eq!(status, 200);
+    sqlx::query("CREATE TRIGGER fail_cleanup BEFORE UPDATE OF artifact_key ON build BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END")
+        .execute(&n.state.db).await.unwrap();
+    let fields = [
+        ("file", Some("backup.zip"), zip.as_slice()),
+        ("passphrase", None, b"test backup".as_slice()),
+    ];
+    let first = n.form("POST", "/api/setup/restore", &fields, None).await;
+    assert!(!first.status.is_success());
+    assert_eq!(
+        n.call("GET", "/api/setup/status", None, None).await.body["needs_setup"],
+        true
+    );
+    let (status, _, after) = n.get_raw("/api/public/repo").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&before).unwrap()["fingerprint"],
+        serde_json::from_slice::<Value>(&after).unwrap()["fingerprint"]
+    );
+    sqlx::query("DROP TRIGGER fail_cleanup")
+        .execute(&n.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n.form("POST", "/api/setup/restore", &fields, None).await.status, 200);
+}
+
+#[tokio::test]
+async fn first_index_during_key_import_finishes() {
+    use tokio::time::{Duration, sleep, timeout};
+    let t = spawn().await;
+    let c = t.setup().await;
+    // Stop the import after storing its key but before committing the database row.
+    let mut writer = t.state.db.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *writer).await.unwrap();
+    let fields = [
+        ("file", Some("repo.p12"), b"keystore:repo:pw".as_slice()),
+        ("password", None, b"pw".as_slice()),
+    ];
+    let import = t.form("PUT", "/api/keystore/fdroid", &fields, Some(&c));
+    let index = async {
+        let dir = t.state.config.files_dir().join("keystores");
+        while !std::fs::read_dir(&dir)
+            .is_ok_and(|mut files| files.any(|f| f.unwrap().file_name().to_string_lossy().ends_with(".keystore")))
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let unlock = async {
+            sleep(Duration::from_millis(100)).await;
+            sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
+        };
+        tokio::join!(t.get_raw("/api/public/repo"), unlock).0
+    };
+    let (result, (status, _, bytes)) = timeout(Duration::from_secs(5), async { tokio::join!(import, index) })
+        .await
+        .expect("key import and signing deadlocked");
+    assert_eq!(result.status, 200);
+    assert_eq!(status, 200);
+    let repo: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        repo["fingerprint"],
+        result.body["certificate_sha256"].as_str().unwrap().to_ascii_uppercase()
+    );
+}
+
+#[tokio::test]
+async fn patch_paths_survive_changing_to_the_build_directory() {
+    let t = spawn().await;
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let relative = std::path::PathBuf::from(dir.path().file_name().unwrap());
+    let config = supermorph::Config::for_data_dir(relative.clone());
+    let state = supermorph::AppState::init_with(config, t.state.services.clone())
+        .await
+        .unwrap();
+    let jar = relative.join("tools").join("desktop.jar");
+    std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+    std::fs::write(&jar, b"fixture").unwrap();
+    sqlx::query(
+        "INSERT INTO tool_version(kind,version,path,active,installed_at) VALUES (?, '2.7.0', ?, 1, unixepoch())",
+    )
+    .bind("morphe-desktop")
+    .bind(jar.to_str().unwrap())
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let work = state.config.builds_dir().join("1");
+    let desktop = state.desktop.path().await.unwrap();
+    state.db.close().await;
+    assert_eq!(work.join(&desktop), std::path::absolute(&jar).unwrap());
+    assert!(work.join("input.apk").is_absolute());
+}

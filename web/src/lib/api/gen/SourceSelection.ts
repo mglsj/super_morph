@@ -5,4 +5,4 @@ export type SourceSelection = { source_id: number, source_name: string,
 /**
  * `None` until the source's bundle is downloaded.
  */
-bundle_version: string | null, resolved: Resolved, };
+bundle_version: string | null, bundle_sha256: string | null, resolved: Resolved, };

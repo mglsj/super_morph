@@ -557,6 +557,13 @@ async fn needs_the_build_the_bundle_pins() {
     assert!(error.contains("version code 20001000"), "{error}");
     assert!(error.contains("version code 7 (arm64-v8a)"), "{error}");
 
+    assert!(
+        supermorph::automation::check(&t.state)
+            .await
+            .unwrap()
+            .builds_queued
+            .is_empty()
+    );
     let right = json!({"packageName": YOUTUBE, "versionName": "20.1.0", "versionCode": 7});
     let up = t
         .upload(
@@ -567,8 +574,209 @@ async fn needs_the_build_the_bundle_pins() {
         )
         .await;
     assert_eq!(up.status, StatusCode::OK, "{:?}", up.body);
-    // Newer by upload and lower by code, it still wins: it's the build the patches want.
-    let b = build(&t, &c, p, None).await;
+    // The correct variant changes the automatic build input even with the same version name.
+    let report = supermorph::automation::check(&t.state).await.unwrap();
+    assert_eq!(report.builds_queued.len(), 1);
+    let b = t.wait_build(report.builds_queued[0], &c).await;
+    assert!(
+        supermorph::automation::check(&t.state)
+            .await
+            .unwrap()
+            .builds_queued
+            .is_empty()
+    );
     assert_eq!(b["status"], "succeeded", "{b}");
     assert_eq!(b["apk_file_id"], up.body["id"]);
+}
+
+#[tokio::test]
+async fn deleted_profiles_never_recycle_build_ids() {
+    let (t, c, a, p) = ready(patches()).await;
+    let other = t
+        .call(
+            "POST",
+            &format!("/api/apps/{a}/profiles"),
+            Some(json!({"name":"Other"})),
+            Some(&c),
+        )
+        .await;
+    let second = other.body["id"].as_i64().unwrap();
+    let first = build(&t, &c, p, None).await;
+    assert_eq!(
+        t.call("DELETE", &format!("/api/profiles/{p}"), None, Some(&c))
+            .await
+            .status,
+        200
+    );
+    let next = build(&t, &c, second, None).await;
+    assert!(next["id"].as_i64().unwrap() > first["id"].as_i64().unwrap());
+    assert_eq!(next["profile_name"], "Other");
+}
+
+#[tokio::test]
+async fn concurrent_queue_prevents_deletion_of_requested_apk() {
+    let (t, c, _, p) = ready(patches()).await;
+    // The queue insertion owns SQLite's write lock. Until commit, a separate
+    // read on the deletion path would still see the APK as unused.
+    let mut tx = t.state.db.begin().await.unwrap();
+    sqlx::query("INSERT INTO build(profile_id, trigger, status, apk_file_id, queued_at) VALUES (?, 'manual', 'queued', 1, unixepoch())")
+      .bind(p).execute(&mut *tx).await.unwrap();
+    let commit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        tx.commit().await.unwrap()
+    };
+    let (r, ()) = tokio::join!(t.call("DELETE", "/api/apks/1", None, Some(&c)), commit);
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(
+        t.call("GET", "/api/builds/1", None, Some(&c)).await.body["apk_file_id"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn failed_publication_removes_uploaded_files() {
+    let (t, c, _, p) = ready(patches()).await;
+    sqlx::query("CREATE TRIGGER fail_publish BEFORE UPDATE OF built_apk ON build BEGIN SELECT RAISE(ABORT,'publication failed'); END")
+        .execute(&t.state.db).await.unwrap();
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "failed");
+    assert!(b["error"].as_str().unwrap().contains("publication failed"));
+    let dir = t.state.config.files_dir().join(format!("builds/{YOUTUBE}/{}", b["id"]));
+    assert!(!dir.exists() || std::fs::read_dir(dir).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn disabled_source_is_ignored_until_reenabled() {
+    let (t, c, _, p) = ready(patches()).await;
+    assert_eq!(
+        t.call("PATCH", "/api/sources/1", Some(json!({"enabled":false})), Some(&c))
+            .await
+            .status,
+        200
+    );
+    assert!(
+        supermorph::automation::check(&t.state)
+            .await
+            .unwrap()
+            .builds_queued
+            .is_empty()
+    );
+    assert_eq!(build(&t, &c, p, None).await["status"], "failed");
+    assert!(t.tool.runs.lock().unwrap().is_empty());
+    assert_eq!(
+        t.call("PATCH", "/api/sources/1", Some(json!({"enabled":true})), Some(&c))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(build(&t, &c, p, None).await["status"], "succeeded");
+}
+
+#[tokio::test]
+async fn new_bundle_with_same_manifest_version_rebuilds_and_rejects_old_draft() {
+    let (t, c, _, p) = ready(patches()).await;
+    let path = format!("/api/profiles/{p}/selection");
+    let old = t.call("GET", &path, None, Some(&c)).await.body;
+    assert_eq!(build(&t, &c, p, None).await["status"], "succeeded");
+    let next = json!([yt_patch("Hide ads", true, json!([])), yt_patch("New", true, json!([]))]);
+    t.github.publish(
+        common::OFFICIAL_REPO,
+        "v2",
+        false,
+        "p.mpp",
+        common::bundle_with("v1", Some(common::OFFICIAL_SIGNER), next),
+    );
+    let report = supermorph::automation::check(&t.state).await.unwrap();
+    assert_eq!(report.sources_updated.len(), 1);
+    assert_eq!(report.builds_queued.len(), 1);
+    let b = t.wait_build(report.builds_queued[0], &c).await;
+    assert_eq!(b["plan"]["patches"].as_array().unwrap().len(), 2);
+    let stale = json!({"sources":[{"source_id":1,"bundle_version":"v1","bundle_sha256":old["sources"][0]["bundle_sha256"],"selected":["Hide ads"],"options":{}}]});
+    let mut legacy = stale.clone();
+    legacy["sources"][0].as_object_mut().unwrap().remove("bundle_sha256");
+    assert_eq!(t.call("PUT", &path, Some(stale), Some(&c)).await.status, 409);
+    assert_eq!(t.call("PUT", &path, Some(legacy), Some(&c)).await.status, 409);
+}
+
+#[tokio::test]
+async fn ambiguous_patch_names_fail_before_running_the_cli() {
+    let (t, c, _, p) = ready(patches()).await;
+    t.github.publish(
+        "extra/patches",
+        "v1",
+        false,
+        "p.mpp",
+        common::bundle_with("v1", None, json!([yt_patch("Hide ads", false, json!([]))])),
+    );
+    let s = t
+        .call("POST", "/api/sources", Some(json!({"repo":"extra/patches"})), Some(&c))
+        .await;
+    let id = s.body["id"].as_i64().unwrap();
+    assert_eq!(
+        t.call("POST", &format!("/api/sources/{id}/refresh"), None, Some(&c))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        t.call(
+            "PATCH",
+            &format!("/api/profiles/{p}"),
+            Some(json!({"source_ids":[1,id]})),
+            Some(&c)
+        )
+        .await
+        .status,
+        200
+    );
+    let b = build(&t, &c, p, None).await;
+    assert_eq!(b["status"], "failed");
+    assert!(b["error"].as_str().unwrap().contains("Hide ads"));
+    assert!(t.tool.runs.lock().unwrap().is_empty());
+}
+
+/// Run after building web/ and installing a Playwright Chromium browser.
+/// Set BROWSER_EXECUTABLE to use an existing Chrome or Edge installation.
+#[tokio::test]
+#[ignore = "requires the built web UI, Node and a browser"]
+async fn browser_regressions() {
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    for width in [1366, 390] {
+        let (t, c, _, p) = ready(patches()).await;
+        let selection = json!({"sources":[{"source_id":1,"bundle_version":"v1","selected":["Hide ads"],"options":{}}]});
+        assert_eq!(
+            t.call("PUT", "/api/profiles/1/selection", Some(selection), Some(&c))
+                .await
+                .status,
+            200
+        );
+        let mut next = patches();
+        let mut wildcard = yt_patch("Wildcard", true, json!([]));
+        wildcard["compatiblePackages"][0]["targets"][0]["version"] = Value::Null;
+        next.as_array_mut().unwrap().push(wildcard);
+        t.official_bundle(&c, "v2", next).await;
+        let first = build(&t, &c, p, None).await;
+        assert_eq!(first["plan"]["patches"].as_array().unwrap().len(), 2);
+        let password = format!("{:032x}", rand::random::<u128>());
+        supermorph::auth::reset_admin(&t.state.db, Some("tester"), &password)
+            .await
+            .unwrap();
+        let mut state = t.state.clone();
+        std::sync::Arc::make_mut(&mut state.config).web_dir = web.join("build");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, supermorph::app::router(state)).await.unwrap() });
+        let status = tokio::process::Command::new("node")
+            .current_dir(&web)
+            .arg("tests/ui.mjs")
+            .arg(format!("http://{addr}"))
+            .arg(width.to_string())
+            .env("UI_TEST_PASSWORD", password)
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        server.abort();
+        assert!(status.success(), "UI regression at {width}px");
+    }
 }

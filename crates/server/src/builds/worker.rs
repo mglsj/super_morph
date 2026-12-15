@@ -170,6 +170,18 @@ async fn run_one(state: &AppState, id: i64, profile_id: i64) {
         job.log(format!("Build failed: {e}"));
     }
 
+    if status != BuildStatus::Succeeded {
+        super::delete_files(
+            state,
+            outcome
+                .artifact
+                .take()
+                .map(|a| a.key)
+                .into_iter()
+                .chain(outcome.icon_key.take()),
+        )
+        .await;
+    }
     // Store the log and result before the live log goes away, so a reader
     // always finds one of them.
     let text = job.lines.lock().unwrap().join("\n");
@@ -181,7 +193,13 @@ async fn run_one(state: &AppState, id: i64, profile_id: i64) {
             None
         }
     };
+    let pending = [
+        outcome.artifact.as_ref().map(|a| a.key.clone()),
+        outcome.icon_key.clone(),
+        log_key.clone(),
+    ];
     if let Err(e) = finish(state, id, status, error, outcome, log_key).await {
+        super::delete_files(state, pending.into_iter().flatten()).await;
         tracing::error!(error = ?e, build = id, "could not record the build result");
     }
     state.builds.stop();
@@ -263,13 +281,20 @@ async fn choose_apk(job: &Job, sel: &ProfileSelection) -> anyhow::Result<ApkFile
             None => download(job, sel, target.as_deref()).await?,
         },
     };
-    sqlx::query("UPDATE build SET apk_file_id = ?, app_version = ?, fingerprint = ? WHERE id = ?")
-        .bind(apk.id)
-        .bind(&apk.version)
-        .bind(super::fingerprint(&apk.version, sel))
-        .bind(job.id)
-        .execute(db)
-        .await?;
+    let assigned = sqlx::query(
+        "UPDATE build SET apk_file_id = ?1, app_version = ?2, fingerprint = ?3
+        WHERE id = ?4 AND EXISTS (SELECT 1 FROM apk_file WHERE id = ?1 AND file_key = ?5)",
+    )
+    .bind(apk.id)
+    .bind(&apk.version)
+    .bind(super::fingerprint(&apk.version, sel, apk.version_code))
+    .bind(job.id)
+    .bind(&apk.file_key)
+    .execute(db)
+    .await?;
+    if assigned.rows_affected() == 0 {
+        bail!("the build or its APK was deleted");
+    }
     if let Some(target) = &target
         && *target != apk.version
     {
@@ -455,7 +480,7 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
         let Some(version) = &s.bundle_version else { continue };
         let b = pinned
             .get(&s.source_id)
-            .filter(|b| &b.version == version)
+            .filter(|b| b.enabled && &b.version == version && Some(&b.sha256) == s.bundle_sha256.as_ref())
             .context("a patch source changed; try again")?;
         bundles.push((
             b.file_key.clone(),
@@ -516,7 +541,7 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     }
     let files = fetch_option_files(state, &sel, &planned.files, &work.join("files")).await?;
     let options_file = work.join("options.json");
-    let options = plan::options_file(&sources, &planned.enabled, &files);
+    let options = plan::options_file(&sources, &planned.enabled, &files)?;
     tokio::fs::write(&options_file, serde_json::to_vec_pretty(&options)?).await?;
 
     let signing = signing::keystore(state, work, signing::Purpose::Apk).await?;
@@ -583,32 +608,43 @@ async fn build(job: &Job, outcome: &mut Outcome) -> anyhow::Result<()> {
     let name = artifact_name(&sel, &apk.version);
     let key = format!("builds/{package}/{}/{name}", job.id);
     state.storage.put_file(&key, &output).await?;
+    // Track each successful upload immediately so later failures can undo it.
+    outcome.artifact = Some(Artifact {
+        key,
+        name: name.clone(),
+    });
     if let Some(file) = &built.icon {
         let ext = Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("png");
         let icon_key = format!("builds/{package}/{}/icon.{ext}", job.id);
         state.storage.put_file(&icon_key, &work.join(file)).await?;
         outcome.icon_key = Some(icon_key);
     }
-    sqlx::query("UPDATE build SET sha256 = ?, size = ?, version_code = ?, built_apk = ?, icon_key = ? WHERE id = ?")
-        .bind(&sha256)
-        .bind(size as i64)
-        .bind(built.version_code)
-        .bind(serde_json::to_string(&built)?)
-        .bind(&outcome.icon_key)
-        .bind(job.id)
-        .execute(&state.db)
-        .await?;
+    let mut tx = state.db.begin().await?;
+    let saved = sqlx::query(
+        "UPDATE build SET sha256 = ?, size = ?, version_code = ?, built_apk = ?, icon_key = ? WHERE id = ?",
+    )
+    .bind(&sha256)
+    .bind(size as i64)
+    .bind(built.version_code)
+    .bind(serde_json::to_string(&built)?)
+    .bind(&outcome.icon_key)
+    .bind(job.id)
+    .execute(&mut *tx)
+    .await?;
+    if saved.rows_affected() == 0 {
+        bail!("profile deleted during publication");
+    }
     // Phones may have this code now; no later build goes below it.
     sqlx::query("UPDATE app SET top_version_code = MAX(COALESCE(top_version_code, 0), ?) WHERE id = ?")
         .bind(built.version_code)
         .bind(sel.app.id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     job.log(format!(
         "Built {name} ({} applied, sha256 {sha256})",
         report.applied_patches.len()
     ));
-    outcome.artifact = Some(Artifact { key, name });
     Ok(())
 }
 

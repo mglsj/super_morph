@@ -283,20 +283,23 @@ pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<(String, u64)> {
 
 pub async fn delete(state: &AppState, id: i64) -> Result<()> {
     let file = load(&state.db, id).await?;
-    let in_use: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM build WHERE apk_file_id = ? AND status IN (?, ?) LIMIT 1")
-            .bind(id)
-            .bind(BuildStatus::Queued)
-            .bind(BuildStatus::Running)
-            .fetch_optional(&state.db)
-            .await?;
-    if in_use.is_some() {
-        return Err(ApiError::Conflict("a queued or running build uses this APK"));
+    // Check under the same write lock as the delete. Otherwise ON DELETE
+    // SET NULL can silently change a queued build's requested input.
+    let deleted = sqlx::query(
+        "DELETE FROM apk_file WHERE id = ?1 AND file_key = ?2
+         AND NOT EXISTS (SELECT 1 FROM build WHERE apk_file_id = ?1 AND status IN (?3, ?4))",
+    )
+    .bind(id)
+    .bind(&file.file_key)
+    .bind(BuildStatus::Queued)
+    .bind(BuildStatus::Running)
+    .execute(&state.db)
+    .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(ApiError::Conflict(
+            "a queued or running build uses this APK or the file changed",
+        ));
     }
-    sqlx::query("DELETE FROM apk_file WHERE id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
     if let Err(e) = state.storage.delete(&file.file_key).await {
         tracing::warn!(error = ?e, key = file.file_key, "could not delete APK file");
     }

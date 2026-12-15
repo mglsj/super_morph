@@ -314,17 +314,16 @@ struct AutoTarget<'a> {
     fingerprint: &'a str,
 }
 
-/// What a build of a profile is made from: the app version and each
-/// source's bundle version. A profile is rebuilt automatically when this
-/// differs from its last build's.
-pub fn fingerprint(app_version: &str, sel: &crate::selection::ProfileSelection) -> String {
+/// A matching APK variant and the bundle contents can change independently of version names.
+pub fn fingerprint(app_version: &str, sel: &crate::selection::ProfileSelection, version_code: Option<i64>) -> String {
     let mut bundles: Vec<String> = sel
         .sources
         .iter()
-        .filter_map(|s| s.bundle_version.as_ref().map(|v| format!("{}={v}", s.source_id)))
+        .filter_map(|s| s.bundle_sha256.as_ref().map(|v| format!("{}={v}", s.source_id)))
         .collect();
     bundles.sort();
-    format!("{app_version}|{}", bundles.join(","))
+    let variant = version_code.filter(|code| plan::wanted_codes(sel, Some(app_version)).contains(code));
+    format!("{app_version}|{variant:?}|{}", bundles.join(","))
 }
 
 /// The fingerprint of the profile's last build that counts for change
@@ -353,16 +352,21 @@ async fn insert(
     target: Option<AutoTarget<'_>>,
 ) -> Result<BuildView> {
     let profile = profiles::get(&state.db, profile_id).await?;
-    if let Some(id) = apk_file_id {
+    let requested_key = if let Some(id) = apk_file_id {
         let apk = apk_files::load(&state.db, id).await?;
         if apk.app_id != profile.app_id {
             return Err(ApiError::BadRequest("that APK belongs to another app".into()));
         }
-    }
+        Some(apk.file_key)
+    } else {
+        None
+    };
+    // Check the object identity too, in case a deleted APK's row id was reused.
     // A unique index allows one queued or running build per profile.
     let id = match sqlx::query(
         "INSERT INTO build (profile_id, trigger, status, apk_file_id, target_version, fingerprint, queued_at)
-         VALUES (?, ?, ?, ?, ?, ?, unixepoch())",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, unixepoch()
+         WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM apk_file WHERE id = ?4 AND file_key = ?7)",
     )
     .bind(profile_id)
     .bind(trigger)
@@ -370,13 +374,16 @@ async fn insert(
     .bind(apk_file_id)
     .bind(target.as_ref().map(|t| t.version))
     .bind(target.as_ref().map(|t| t.fingerprint))
+    .bind(requested_key)
     .execute(&state.db)
     .await
     {
+        Ok(r) if r.rows_affected() == 0 => return Err(ApiError::NotFound),
         Ok(r) => r.last_insert_rowid(),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             return Err(ApiError::Conflict("this profile already has a build queued or running"));
         }
+        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => return Err(ApiError::NotFound),
         Err(e) => return Err(e.into()),
     };
     state.builds.send(Event::Build {

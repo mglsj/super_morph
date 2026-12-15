@@ -15,4 +15,4 @@ selected: Array<string>,
  * Option values by patch name and option key. Values equal to the
  * default are not stored.
  */
-options: Record<string, Record<string, unknown>>, };
+options: Record<string, Record<string, unknown>>, bundle_sha256?: string, };

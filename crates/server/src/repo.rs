@@ -267,10 +267,12 @@ pub struct Repo {
     made: tokio::sync::Mutex<Vec<Arc<RepoIndex>>>,
 }
 
-/// Drops the made indexes, so the next request signs them again (after the
-/// repo key changes).
-pub async fn forget(state: &AppState) {
-    state.repo.made.lock().await.clear();
+/// Invalidate the cache and exclude index generation until the key change commits.
+/// Always acquire this before the keystore creation lock, as index generation does.
+pub(crate) async fn changing_key(state: &AppState) -> impl Drop + '_ {
+    let mut guard = state.repo.made.lock().await;
+    guard.clear();
+    guard
 }
 
 /// The indexes for what is published now, made again if that changed.
@@ -293,8 +295,9 @@ pub async fn index(state: &AppState, address: &str) -> ApiResult<Arc<RepoIndex>>
         return Ok(i.clone());
     }
     if made.len() >= ADDRESSES {
-        // Serve one already signed rather than sign for yet another host.
-        return Ok(made[made.len() - 1].clone());
+        return Err(ApiError::BadRequest(
+            "too many repository addresses, configure BASE_URL on the server".into(),
+        ));
     }
     let index = Arc::new(generate(state, key, address, settings, listing).await?);
     made.push(index.clone());

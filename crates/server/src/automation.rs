@@ -172,7 +172,15 @@ async fn auto_build(state: &AppState, profile_id: i64) -> ApiResult<Option<i64>>
     if !available.has(&version) {
         return Ok(None);
     }
-    let fingerprint = builds::fingerprint(&version, &sel);
+    let wanted = builds::plan::wanted_codes(&sel, Some(&version));
+    let code = if wanted.is_empty() {
+        None
+    } else {
+        crate::apk_files::pick(&state.db, sel.app.id, Some(&version), &wanted)
+            .await?
+            .and_then(|apk| apk.version_code)
+    };
+    let fingerprint = builds::fingerprint(&version, &sel, code);
     if builds::last_fingerprint(&state.db, profile_id).await?.as_deref() == Some(fingerprint.as_str()) {
         return Ok(None);
     }

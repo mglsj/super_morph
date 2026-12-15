@@ -82,8 +82,8 @@ function selection(patches: PatchState[]): ProfileSelection {
 		recommended_version: null,
 		versions: [],
 		sources: [
-			{ source_id: 1, source_name: 'Morphe', bundle_version: 'v1', resolved: { patches, removed: [] } },
-			{ source_id: 2, source_name: 'Not downloaded', bundle_version: null, resolved: { patches: [], removed: [] } }
+			{ source_id: 1, source_name: 'Morphe', bundle_version: 'v1', bundle_sha256: 'hash', resolved: { patches, removed: [] } },
+			{ source_id: 2, source_name: 'Not downloaded', bundle_version: null, bundle_sha256: null, resolved: { patches: [], removed: [] } }
 		],
 		files: []
 	};
@@ -110,7 +110,7 @@ describe('draft', () => {
 		d[1].options.A.theme = 'light';
 		expect(isDirty(d, sel)).toBe(true);
 		expect(toUpdate(d)).toEqual({
-			sources: [{ source_id: 1, bundle_version: 'v1', selected: ['A'], options: { A: { theme: 'light' }, B: {} } }]
+			sources: [{ source_id: 1, bundle_version: 'v1', bundle_sha256: 'hash', selected: ['A'], options: { A: { theme: 'light' }, B: {} } }]
 		});
 	});
 
@@ -147,6 +147,14 @@ describe('draft', () => {
 		expect(isSkipped(p, sel)).toBe(false);
 		sel.target_version = '2.0';
 		expect(isSkipped(p, sel)).toBe(true);
+		const target = forV1.compatiblePackages[0].targets![0];
+		target.version = null;
+		expect(isSkipped(p, sel)).toBe(false);
+		target.isExperimental = true;
+		expect(isSkipped(p, sel)).toBe(true);
+		sel.profile.allow_experimental = true;
+		expect(isSkipped(p, sel)).toBe(false);
+		sel.profile.allow_experimental = false;
 		sel.profile.allow_force = true;
 		expect(isSkipped(p, sel)).toBe(false);
 		expect(isSkipped(sel.sources[0].resolved.patches[0], { ...sel, target_version: '2.0' })).toBe(false);

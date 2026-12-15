@@ -196,6 +196,10 @@ pub async fn replace(state: &AppState, purpose: Purpose, upload: Upload) -> ApiR
         )));
     }
 
+    let _repo = match purpose {
+        Purpose::Fdroid => Some(crate::repo::changing_key(state).await),
+        Purpose::Apk => None,
+    };
     let _creating = CREATING.lock().await;
     let old: Option<String> = sqlx::query_scalar("SELECT file_key FROM keystore WHERE purpose = ?")
         .bind(purpose.as_str())
@@ -222,9 +226,6 @@ pub async fn replace(state: &AppState, purpose: Purpose, upload: Upload) -> ApiR
         && let Err(e) = state.storage.delete(&old).await
     {
         tracing::warn!(error = ?e, key = old, "could not delete the replaced keystore");
-    }
-    if purpose == Purpose::Fdroid {
-        crate::repo::forget(state).await;
     }
     tracing::info!(
         purpose = purpose.as_str(),

@@ -84,11 +84,12 @@ pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<(std::fs::F
     let mut files = Vec::new();
     for (i, key) in keys.into_iter().enumerate() {
         let path = dir.path().join(format!("file{i}"));
-        match state.storage.get_to_file(&key, &path).await {
-            Ok(()) => files.push((key, path)),
-            // A file already missing can't be backed up; the rest still can.
-            Err(e) => tracing::warn!(error = ?e, key, "left a missing file out of the backup"),
-        }
+        state
+            .storage
+            .get_to_file(&key, &path)
+            .await
+            .with_context(|| format!("cannot back up required file {key}"))?;
+        files.push((key, path));
     }
     let included = serde_json::to_string(&files.iter().map(|(k, _)| k).collect::<Vec<_>>()).context("listing files")?;
     // The keystores in it are backed up, here and on a server it restores to.
@@ -96,6 +97,14 @@ pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<(std::fs::F
         "UPDATE keystore SET backed_up_at = unixepoch() WHERE file_key IN (SELECT value FROM json_each(?))";
     sqlx::query(MARK).bind(&included).execute(&copy).await?;
     copy.close().await;
+    let mut unpacked = tokio::fs::metadata(&db_path)
+        .await
+        .context("checking database size")?
+        .len();
+    for (_, path) in &files {
+        unpacked = unpacked.saturating_add(tokio::fs::metadata(path).await.context("checking file size")?.len());
+    }
+    check_sizes(unpacked, 0)?;
     let manifest = Manifest {
         format: FORMAT,
         created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -106,8 +115,18 @@ pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<(std::fs::F
     let backup = tokio::task::spawn_blocking(move || write_zip(out, &manifest, &db_path, &files, &passphrase))
         .await
         .context("writing the backup")??;
+    check_sizes(unpacked, backup.1)?;
     sqlx::query(MARK).bind(&included).execute(&state.db).await?;
     Ok(backup)
+}
+
+fn check_sizes(unpacked: u64, compressed: u64) -> ApiResult<()> {
+    if unpacked > MAX_UNPACKED_BYTES || compressed > MAX_BACKUP_BYTES as u64 {
+        return Err(ApiError::BadRequest(
+            "backup exceeds the restore limit (2 GiB compressed, 4 GiB unpacked)".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn write_zip(
@@ -214,7 +233,7 @@ pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResul
     }
     let dir = tempfile::tempdir_in(state.config.tmp_dir()).context("making a temporary directory")?;
     let (zip, passphrase, path) = (zip.to_path_buf(), passphrase.to_string(), dir.path().to_path_buf());
-    let unpacked = tokio::task::spawn_blocking(move || unpack(&zip, &passphrase, &path))
+    let mut unpacked = tokio::task::spawn_blocking(move || unpack(&zip, &passphrase, &path))
         .await
         .context("reading the backup")??;
 
@@ -230,18 +249,43 @@ pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResul
     }
     secrets::encrypt_stored(&copy, &state.secrets).await?;
     // Only the files its database refers to: a backup can't write anywhere else in storage.
-    let wanted: std::collections::HashSet<String> = sqlx::query_scalar(FILE_KEYS)
+    let mut wanted: std::collections::HashSet<String> = sqlx::query_scalar(FILE_KEYS)
         .fetch_all(&copy)
         .await?
         .into_iter()
         .collect();
-    copy.close().await;
-    if let Some((key, _)) = unpacked.files.iter().find(|(key, _)| !wanted.contains(key)) {
-        return Err(ApiError::BadRequest(format!(
-            "the backup holds an unexpected file ({key})"
-        )));
+    for (key, _) in &unpacked.files {
+        if !wanted.remove(key) {
+            return Err(ApiError::BadRequest(format!(
+                "the backup holds an unexpected file ({key})"
+            )));
+        }
+    }
+    if !wanted.is_empty() {
+        return Err(ApiError::BadRequest("the backup is missing required files".into()));
     }
 
+    let _repo = repo::changing_key(state).await;
+    // Public downloads can create a repository key before setup. Stage
+    // its replacement separately so rollback leaves the live key intact.
+    let existing: Option<String> = sqlx::query_scalar("SELECT file_key FROM keystore WHERE purpose = 'fdroid'")
+        .fetch_optional(&state.db)
+        .await?;
+    if let Some(old) = existing
+        && let Some((key, _)) = unpacked.files.iter_mut().find(|(key, _)| *key == old)
+    {
+        let staged = format!("keystores/fdroid-{:032x}.keystore", rand::random::<u128>());
+        let changed = sqlx::query("UPDATE keystore SET file_key = ? WHERE file_key = ? AND purpose = 'fdroid'")
+            .bind(&staged)
+            .bind(&old)
+            .execute(&copy)
+            .await?;
+        if changed.rows_affected() != 1 {
+            return Err(ApiError::BadRequest("unexpected repository key in backup".into()));
+        }
+        *key = staged;
+    }
+    copy.close().await;
     let mut stored = Vec::new();
     let mut result = Ok(());
     for (key, path) in &unpacked.files {
@@ -263,8 +307,6 @@ pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResul
         }
         return Err(e.into());
     }
-    tidy_after_restore(state).await?;
-    repo::forget(state).await;
     state.bundle_cache.lock().unwrap().clear();
     state.builds.wake.notify_one();
     tracing::info!(files = unpacked.files.len(), "restored a backup");
@@ -274,44 +316,40 @@ pub async fn restore(state: &AppState, zip: &Path, passphrase: &str) -> ApiResul
 /// Replaces every table's rows (but sessions and migrations) with the backup's.
 async fn copy_tables(db: &SqlitePool, backup: &Path) -> anyhow::Result<()> {
     let mut conn = db.acquire().await?;
-    sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut *conn).await?;
-    let result: anyhow::Result<()> = async {
-        sqlx::query("ATTACH DATABASE ? AS backup")
-            .bind(backup.to_string_lossy().into_owned())
-            .execute(&mut *conn)
-            .await?;
-        let tables: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM main.sqlite_master WHERE type = 'table'
-               AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_sqlx_migrations', 'session')",
-        )
-        .fetch_all(&mut *conn)
+    // Never return a connection with an attached backup to the pool, even on cancellation.
+    conn.close_on_drop();
+    sqlx::query("ATTACH DATABASE ? AS backup")
+        .bind(backup.to_string_lossy().into_owned())
+        .execute(&mut *conn)
         .await?;
-        let mut tx = conn.begin().await?;
-        for t in &tables {
-            // Table names from sqlite_master, not from the backup's user.
-            sqlx::query(AssertSqlSafe(format!("DELETE FROM main.\"{t}\"")))
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(AssertSqlSafe(format!(
-                "INSERT INTO main.\"{t}\" SELECT * FROM backup.\"{t}\""
-            )))
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM main.sqlite_master WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_sqlx_migrations', 'session')",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut tx = conn.begin().await?;
+    sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
+    for t in &tables {
+        // Table names from sqlite_master, not from the backup's user.
+        sqlx::query(AssertSqlSafe(format!("DELETE FROM main.\"{t}\"")))
             .execute(&mut *tx)
             .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        sqlx::query(AssertSqlSafe(format!(
+            "INSERT INTO main.\"{t}\" SELECT * FROM backup.\"{t}\""
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
-    .await;
-    sqlx::query("DETACH DATABASE backup").execute(&mut *conn).await.ok();
-    sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await?;
-    result
+    tidy_after_restore(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Forgets what the backup didn't bring: APKs and build files, tool jars
 /// of another machine. Build records stay (their version codes keep new
 /// builds updates on phones); the next check rebuilds what is enabled.
-async fn tidy_after_restore(state: &AppState) -> anyhow::Result<()> {
-    let db = &state.db;
+async fn tidy_after_restore(db: &mut sqlx::SqliteConnection) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE build SET status = ?, error = 'not finished when the backup was made', finished_at = unixepoch()
          WHERE status IN (?, ?)",
@@ -319,22 +357,36 @@ async fn tidy_after_restore(state: &AppState) -> anyhow::Result<()> {
     .bind(BuildStatus::Failed)
     .bind(BuildStatus::Queued)
     .bind(BuildStatus::Running)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
-    sqlx::query("UPDATE build SET artifact_key = NULL, log_key = NULL, icon_key = NULL, fingerprint = NULL")
-        .execute(db)
-        .await?;
-    sqlx::query("DELETE FROM apk_file").execute(db).await?;
+    sqlx::query(
+        "UPDATE build SET apk_file_id = NULL, artifact_key = NULL, log_key = NULL, icon_key = NULL, fingerprint = NULL",
+    )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM apk_file").execute(&mut *db).await?;
     let tools: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM tool_version")
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
     for (id, path) in tools {
         if !Path::new(&path).is_file() {
             sqlx::query("DELETE FROM tool_version WHERE id = ?")
                 .bind(id)
-                .execute(db)
+                .execute(&mut *db)
                 .await?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn export_respects_both_restore_limits() {
+        let limit = MAX_BACKUP_BYTES as u64;
+        assert!(check_sizes(MAX_UNPACKED_BYTES, limit).is_ok());
+        assert!(check_sizes(MAX_UNPACKED_BYTES + 1, 1).is_err());
+        assert!(check_sizes(MAX_UNPACKED_BYTES, limit + 1).is_err());
+    }
 }

@@ -330,13 +330,15 @@ async fn the_index_follows_renames_and_bounds_signing_per_host() {
     let signed = t.tool.jars.lock().unwrap().len();
     assert_eq!(signed, 4, "made again after the rename");
 
-    // Each host gets its own address, up to a few; more reuse one.
+    // A full cache must never serve a different host’s signed index.
     for i in 0..10 {
         let (status, _, bytes) = t.get_raw_host("/repo/index-v1.json", &format!("host{i}.lan")).await;
-        assert_eq!(status, StatusCode::OK);
-        let v1: Value = serde_json::from_slice(&bytes).unwrap();
         if i < 3 {
+            assert_eq!(status, StatusCode::OK);
+            let v1: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(v1["repo"]["address"], format!("http://host{i}.lan/repo"));
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
         }
     }
     assert_eq!(t.tool.jars.lock().unwrap().len(), signed + 2 * 3);

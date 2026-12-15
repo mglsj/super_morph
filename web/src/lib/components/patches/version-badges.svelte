@@ -18,7 +18,7 @@
 			class={t.isExperimental ? 'border-dashed' : ''}
 			title={t.isExperimental ? 'Experimental' : ''}
 		>
-			{t.version}{t.isExperimental ? ' · exp' : ''}
+			{t.version ?? 'Any version'}{t.isExperimental ? ' · exp' : ''}
 		</Badge>
 	{/each}
 	{#if targets.length > 1}

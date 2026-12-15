@@ -8,6 +8,7 @@ import { targetsFor } from './patches.js';
 export type SourceDraft = {
 	/** The bundle the edits were made against; the server refuses a save against an older one. */
 	bundleVersion: string;
+	bundleSha256: string | null;
 	selected: Set<string>;
 	/** Patch name -> option key -> value. Holds every option, changed or not. */
 	options: Record<string, Record<string, unknown>>;
@@ -27,6 +28,7 @@ export function draftFrom(sel: ProfileSelection): Draft {
 		}
 		draft[s.source_id] = {
 			bundleVersion: s.bundle_version,
+			bundleSha256: s.bundle_sha256,
 			selected: new Set(s.resolved.patches.filter((p) => p.selected).map((p) => p.info.name)),
 			options
 		};
@@ -43,6 +45,7 @@ export function toUpdate(draft: Draft): SelectionUpdate {
 		sources: Object.entries(draft).map(([id, d]) => ({
 			source_id: Number(id),
 			bundle_version: d.bundleVersion,
+			bundle_sha256: d.bundleSha256 ?? undefined,
 			selected: [...d.selected].sort(),
 			options: d.options
 		}))
@@ -67,7 +70,9 @@ function normalise(draft: Draft) {
 export function isSkipped(p: PatchState, sel: ProfileSelection): boolean {
 	if (sel.target_version === null || sel.profile.allow_force) return false;
 	const targets = targetsFor(p.info, sel.app.package_name);
-	return targets !== null && !targets.some((t) => t.version === sel.target_version);
+	if (targets === null) return false;
+	const target = targets.find((t) => t.version === null || t.version === sel.target_version);
+	return !target || (target.isExperimental && !sel.profile.allow_experimental);
 }
 
 /** Key for a patch that is unique across sources. */
@@ -96,7 +101,7 @@ export function missingRequired(sel: ProfileSelection, draft: Draft): Set<string
 export const referencesFile = (v: unknown, marker: string) =>
 	v === marker || (Array.isArray(v) && v.includes(marker));
 
-export const isEmpty = (v: unknown) => v === null || v === undefined || v === '';
+export const isEmpty = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && !v.trim());
 
 /** Patch counts for a selection, using the draft's choices when given. */
 export function selectionStats(sel: ProfileSelection, draft?: Draft) {

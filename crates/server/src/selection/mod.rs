@@ -47,6 +47,7 @@ pub struct SourceSelection {
     pub source_name: String,
     /// `None` until the source's bundle is downloaded.
     pub bundle_version: Option<String>,
+    pub bundle_sha256: Option<String>,
     pub resolved: Resolved,
 }
 
@@ -70,6 +71,9 @@ pub struct SourceSelectionUpdate {
     /// default are not stored.
     #[ts(type = "Record<string, Record<string, unknown>>")]
     pub options: HashMap<String, HashMap<String, Value>>,
+    // Older clients only supplied the manifest version.
+    #[ts(optional)]
+    pub bundle_sha256: Option<String>,
 }
 
 /// What reading or saving a selection needs.
@@ -155,18 +159,26 @@ pub async fn get(state: &AppState, profile_id: i64) -> Result<ProfileSelection> 
     let (mut recommended_version, mut versions) = (None, Vec::new());
     for &source_id in &ctx.profile.source_ids {
         let Some(bundle) = ctx.bundles.get(&source_id) else {
-            let source_name: String = sqlx::query_scalar("SELECT name FROM patch_source WHERE id = ?")
-                .bind(source_id)
-                .fetch_one(&state.db)
-                .await?;
+            let (source_name, enabled): (String, bool) =
+                sqlx::query_as("SELECT name, enabled FROM patch_source WHERE id = ?")
+                    .bind(source_id)
+                    .fetch_one(&state.db)
+                    .await?;
+            if !enabled {
+                continue;
+            }
             sources.push(SourceSelection {
                 source_id,
                 source_name,
                 bundle_version: None,
+                bundle_sha256: None,
                 resolved: Resolved::default(),
             });
             continue;
         };
+        if !bundle.enabled {
+            continue;
+        }
         let patches = ctx.applicable(bundle);
         if recommended_version.is_none()
             && let Some(summary) = package_summaries(&patches)
@@ -183,6 +195,7 @@ pub async fn get(state: &AppState, profile_id: i64) -> Result<ProfileSelection> 
             source_id,
             source_name: bundle.source_name.clone(),
             bundle_version: Some(bundle.version.clone()),
+            bundle_sha256: Some(bundle.sha256.clone()),
             resolved,
         });
     }
@@ -231,7 +244,7 @@ fn flag_missing_files(resolved: &mut Resolved, file_ids: &HashSet<i64>) {
 /// keeps its old choice instead of counting as new.
 pub async fn save(state: &AppState, profile_id: i64, update: SelectionUpdate) -> Result<ProfileSelection> {
     let ctx = Context::load(state, profile_id).await?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     for su in update.sources {
         if !ctx.profile.source_ids.contains(&su.source_id) {
             return Err(ApiError::BadRequest(format!(
@@ -243,7 +256,24 @@ pub async fn save(state: &AppState, profile_id: i64, update: SelectionUpdate) ->
             .bundles
             .get(&su.source_id)
             .ok_or_else(|| ApiError::BadRequest("that patch source has no downloaded bundle yet".into()))?;
-        if bundle.version != su.bundle_version {
+        // Recheck the pin under the write lock. A legacy draft without a
+        // digest is safe only if its version identifies one bundle.
+        let current: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM patch_source s JOIN bundle b
+               ON b.source_id = s.id AND b.tag = s.pinned_tag
+             WHERE s.id = ?1 AND s.enabled = 1 AND b.sha256 = ?2
+               AND (?3 OR NOT EXISTS (SELECT 1 FROM bundle WHERE source_id = ?1 AND version = ?4 AND sha256 != ?2)))",
+        )
+        .bind(su.source_id)
+        .bind(&bundle.sha256)
+        .bind(su.bundle_sha256.is_some())
+        .bind(&su.bundle_version)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !current
+            || bundle.version != su.bundle_version
+            || su.bundle_sha256.as_ref().is_some_and(|sha| sha != &bundle.sha256)
+        {
             return Err(ApiError::Conflict(
                 "the patch bundle changed while you were editing; reload to see what's new",
             ));

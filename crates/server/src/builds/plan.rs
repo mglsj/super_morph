@@ -173,7 +173,7 @@ pub fn wanted_codes(sel: &ProfileSelection, version: Option<&str>) -> BTreeSet<i
         .flat_map(|p| p.info.compatible_packages.iter().flatten())
         .filter(|c| c.package_name.as_deref() == Some(sel.app.package_name.as_str()))
         .flat_map(|c| c.targets.iter().flatten())
-        .filter(|t| t.version.as_deref() == Some(version))
+        .filter(|t| t.version.as_deref().is_none_or(|v| v == version))
         .flat_map(|t| t.version_codes.iter().flat_map(|m| m.values().copied()))
         .collect()
 }
@@ -182,10 +182,22 @@ pub fn wanted_codes(sel: &ProfileSelection, version: Option<&str>) -> BTreeSet<i
 /// run, listing every patch so nothing falls back to its default. With a
 /// single entry the CLI uses it whatever bundles are passed. Disabled
 /// patches list their option defaults, or the CLI warns the file is out of date.
-pub fn options_file(sources: &[SourcePatches], enabled: &[PlannedPatch], files: &HashMap<i64, PathBuf>) -> Value {
+pub fn options_file(
+    sources: &[SourcePatches],
+    enabled: &[PlannedPatch],
+    files: &HashMap<i64, PathBuf>,
+) -> anyhow::Result<Value> {
     let mut patches = Map::new();
     for s in sources {
         for p in s.patches {
+            // The CLI keys options by name alone. A single enabled entry
+            // would also turn on a namesake the user explicitly disabled.
+            if patches.contains_key(&p.info.name) && enabled.iter().any(|e| e.name == p.info.name) {
+                anyhow::bail!(
+                    "multiple bundles provide patch '{}'. Use only one of those sources in this profile",
+                    p.info.name
+                );
+            }
             let defaults: Map<String, Value> = p
                 .info
                 .options
@@ -205,7 +217,7 @@ pub fn options_file(sources: &[SourcePatches], enabled: &[PlannedPatch], files: 
             .collect();
         patches.insert(p.name.clone(), json!({ "enabled": true, "options": options }));
     }
-    json!([{ "meta": { "source": "supermorph" }, "patches": patches }])
+    Ok(json!([{ "meta": { "source": "supermorph" }, "patches": patches }]))
 }
 
 /// Replaces file markers with the local paths of the downloaded files.
@@ -402,7 +414,7 @@ mod tests {
         }];
         let p = plan(&sources, "a.b", "1.0", None, VersionRules::default());
         let files = HashMap::from([(4, PathBuf::from("/work/files/4-icon.png"))]);
-        let file = options_file(&sources, &p.enabled, &files);
+        let file = options_file(&sources, &p.enabled, &files).unwrap();
         let root = &file[0]["patches"];
         assert_eq!(
             root["On"],

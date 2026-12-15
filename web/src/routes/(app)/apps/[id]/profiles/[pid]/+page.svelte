@@ -23,6 +23,7 @@
 		missingRequired,
 		patchKey,
 		referencesFile,
+		sameValue,
 		selectionStats,
 		toUpdate,
 		type Draft,
@@ -95,11 +96,14 @@
 
 	async function save() {
 		saving = true;
-		const fresh = await withToast(
-			() => api().saveSelection(sel.profile.id, toUpdate($state.snapshot(draft))),
-			'Selection saved'
-		);
-		if (fresh) load(fresh);
+		const original = sel;
+		const submitted = toUpdate($state.snapshot(draft));
+		const fresh = await withToast(() => api().saveSelection(original.profile.id, submitted), 'Selection saved');
+		if (fresh && sel === original) {
+			// Advance the saved baseline without replacing edits made in flight.
+			if (sameValue(submitted, toUpdate(draft))) load(fresh);
+			else sel = fresh;
+		}
 		saving = false;
 	}
 
@@ -140,7 +144,7 @@
 
 	<div class="flex flex-wrap items-center gap-4">
 		<AppIcon name={sel.app.name} color={sel.app.icon_color} src={appIconUrl(sel.app)} class="size-12" />
-		<div class="min-w-0 flex-1">
+		<div class="min-w-40 flex-1">
 			<h1 class="text-2xl font-semibold tracking-tight">Patches</h1>
 			<p class="text-muted-foreground mt-1 text-sm">
 				{sel.app.name} · {sel.profile.name} · version {sel.target_version ?? 'any'}
@@ -154,7 +158,7 @@
 			busy={saving}
 			onconfirm={reset}
 		/>
-		<Button variant="ghost" size="sm" onclick={() => (resetOpen = true)}>Reset to defaults</Button>
+		<Button variant="ghost" size="sm" disabled={saving} onclick={() => (resetOpen = true)}>Reset to defaults</Button>
 	</div>
 
 	{#each sel.sources.filter((s) => s.resolved.removed.length) as s (s.source_id)}
@@ -197,11 +201,11 @@
 			<div class="flex items-center gap-3">
 				<span class="text-muted-foreground text-sm tabular-nums">{stats.selected} of {stats.total} selected</span>
 				<Button variant="outline" disabled={!dirty || saving} onclick={() => load(sel)}>Discard</Button>
-				<Button disabled={!dirty || saving} onclick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+				<Button disabled={(!dirty && !stats.isNew) || saving} onclick={save}>{saving ? 'Saving…' : 'Save'}</Button>
 			</div>
 		</div>
 		<Tabs.Root value={filter} onValueChange={(v) => (filter = v as SelectorFilter)}>
-			<Tabs.List>
+			<Tabs.List class="max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
 				{#each FILTERS as f (f.value)}<Tabs.Trigger value={f.value}>{f.label}</Tabs.Trigger>{/each}
 			</Tabs.List>
 		</Tabs.Root>

@@ -53,7 +53,11 @@ pub async fn restore(State(state): State<AppState>, mut multipart: Multipart) ->
                 let mut out = tokio::fs::File::create(upload.path())
                     .await
                     .map_err(anyhow::Error::from)?;
+                let mut remaining = backup::MAX_BACKUP_BYTES;
                 while let Some(chunk) = field.chunk().await.map_err(bad)? {
+                    remaining = remaining
+                        .checked_sub(chunk.len())
+                        .ok_or_else(|| ApiError::BadRequest("backup exceeds 2 GiB".into()))?;
                     out.write_all(&chunk).await.map_err(anyhow::Error::from)?;
                 }
                 out.flush().await.map_err(anyhow::Error::from)?;

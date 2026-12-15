@@ -16,12 +16,14 @@
 		builds = $bindable([]),
 		filter = {},
 		showApp = true,
+		visibleRows,
 		empty = 'No builds yet.'
 	}: {
 		builds?: BuildView[];
 		/** Which builds the list shows; also used to refetch on events. */
 		filter?: BuildFilter;
 		showApp?: boolean;
+		visibleRows?: number;
 		empty?: string;
 	} = $props();
 
@@ -66,13 +68,16 @@
 {#if builds.length === 0}
 	<p class="text-muted-foreground text-sm">{empty}</p>
 {:else}
-	<div class="divide-y rounded-lg border">
-		{#each builds as b (b.id)}
+	<div class="@container divide-y overflow-hidden rounded-xl border">
+		<div class="bg-muted/60 text-muted-foreground hidden grid-cols-[minmax(0,1fr)_7rem_6rem_5rem] items-center gap-4 px-4 py-2.5 text-xs font-medium @2xl:grid">
+			<span>Build</span><span>Status</span><span>Queued</span><span class="text-right">Actions</span>
+		</div>
+		{#each builds.slice(0, visibleRows) as b (b.id)}
 			{@const d = buildDuration(b, now)}
 			{@const url = downloadUrl(b)}
-			<div class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-				<a href="/builds/{b.id}" class="min-w-40 flex-1">
-					<div class="flex flex-wrap items-baseline gap-x-2 font-medium">
+			<div class="hover:bg-muted/30 flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-sm @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_7rem_6rem_5rem]">
+				<a href="/builds/{b.id}" class="min-w-0 basis-full @lg:flex-1">
+					<div class="flex flex-wrap items-baseline gap-x-2 font-medium [overflow-wrap:anywhere]">
 						<span class="text-muted-foreground font-mono text-xs">#{b.id}</span>
 						{#if showApp}{b.app_name} ·{/if}
 						{b.profile_name}
@@ -83,15 +88,18 @@
 						{#if b.status === 'failed' && b.error}
 							{b.error}
 						{:else}
-							{timeAgo(b.queued_at, now)}
-							{#if d !== null}· {formatDuration(d)}{/if}
-							{#if b.size !== null}· {formatBytes(b.size)}{/if}
-							{#if b.trigger !== 'manual'}· {b.trigger}{/if}
+							{@const details = [
+								d !== null ? formatDuration(d) : null,
+								b.size !== null ? formatBytes(b.size) : null,
+								b.trigger !== 'manual' ? b.trigger : null
+							].filter(Boolean).join(' · ')}
+							<span class="@2xl:hidden">{timeAgo(b.queued_at, now)}{details ? ' · ' : ''}</span>{details}
 						{/if}
 					</div>
 				</a>
 				<BuildStatus status={b.status} quiet />
-				<div class="flex gap-1">
+				<span class="text-muted-foreground hidden text-xs @2xl:block">{timeAgo(b.queued_at, now)}</span>
+				<div class="ml-auto flex gap-2 @2xl:justify-end">
 					{#if url}
 						<Button variant="ghost" size="icon" href={url} download aria-label="Download {b.artifact_name}">
 							<Download />
