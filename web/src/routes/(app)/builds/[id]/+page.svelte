@@ -215,7 +215,7 @@
 				{#if build.plan.force}<Card.Description>Forced: version checks were skipped.</Card.Description>{/if}
 			</Card.Header>
 			<Card.Content class="grid gap-2 text-sm">
-				{#each build.plan.patches as p (p.source_id + p.name)}
+				{#each build.plan.patches as p, i (`${p.source_id}:${p.name}:${i}`)}
 					{@const opts = Object.entries(p.options)}
 					<div>
 						<div class="flex items-center gap-2 font-medium">
