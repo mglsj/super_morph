@@ -35,6 +35,14 @@ try {
 		await page.goto(path);
 		await page.waitForFunction(() => document.body.innerText.trim().length > 20);
 		await page.evaluate(() => document.fonts.ready);
+		if (path === '/apps') {
+			const card = page.locator('a[href="/apps/1"]').filter({ hasText: 'Last successful build' });
+			await card.getByText(/ v2$/).waitFor();
+			await card.getByText('Update available · v3').waitFor();
+			if (process.env.UI_SCREENSHOTS) {
+				await page.screenshot({ path: process.env.UI_SCREENSHOTS + '/apps-' + width + '.png' });
+			}
+		}
 		if (path === '/') {
 			await page.getByRole('table', { name: 'Build history' }).waitFor();
 			await page.locator('[data-slot="chart"] svg path:visible').first().waitFor();

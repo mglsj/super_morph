@@ -93,6 +93,36 @@ async fn uploads_must_be_the_apps_package() {
 }
 
 #[tokio::test]
+async fn app_cards_use_last_success_and_compare_patch_releases() {
+    let (t, c, _, p) = ready(patches()).await;
+    let apps = || t.call("GET", "/api/apps", None, Some(&c));
+    assert_eq!(apps().await.body[0]["last_patches"], Value::Null);
+    assert_eq!(build(&t, &c, p, None).await["status"], "succeeded");
+    let first = apps().await.body;
+    let patch = &first[0]["last_patches"][0];
+    assert_eq!(patch["version"], "v1");
+    assert_eq!(patch["checked"], true);
+    assert_eq!(patch["update_tag"], Value::Null);
+    sqlx::query(
+        "INSERT INTO build(profile_id, trigger, status, queued_at, finished_at)
+                 VALUES (?, 'manual', 'failed', unixepoch(), unixepoch())",
+    )
+    .bind(p)
+    .execute(&t.state.db)
+    .await
+    .unwrap();
+    t.official_bundle(&c, "v2", patches()).await;
+    let updated = apps().await.body;
+    assert_eq!(updated[0]["last_patches"][0]["version"], "v1");
+    assert_eq!(updated[0]["last_patches"][0]["update_tag"], "v2");
+    sqlx::query("UPDATE patch_source SET latest_tag = 'v10' WHERE id = 1")
+        .execute(&t.state.db)
+        .await
+        .unwrap();
+    assert_eq!(apps().await.body[0]["last_patches"][0]["update_tag"], "v10");
+}
+
+#[tokio::test]
 async fn builds_the_target_version_and_serves_it() {
     let (t, c, _, p) = ready(patches()).await;
     let save = json!({"sources": [{"source_id": 1, "bundle_version": "v1", "selected": ["Hide ads"],
@@ -762,6 +792,10 @@ async fn browser_regressions() {
         t.official_bundle(&c, "v2", next).await;
         let first = build(&t, &c, p, None).await;
         assert_eq!(first["plan"]["patches"].as_array().unwrap().len(), 2);
+        sqlx::query("UPDATE patch_source SET latest_tag = 'v3' WHERE id = 1")
+            .execute(&t.state.db)
+            .await
+            .unwrap();
         let password = format!("{:032x}", rand::random::<u128>());
         supermorph::auth::reset_admin(&t.state.db, Some("tester"), &password)
             .await

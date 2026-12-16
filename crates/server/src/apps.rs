@@ -76,6 +76,56 @@ pub struct AppView {
     #[ts(flatten)]
     pub app: App,
     pub profiles: Vec<ProfileView>,
+    /// Patch bundles from the app's most recent successful build.
+    pub last_patches: Option<Vec<BuiltPatch>>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct BuiltPatch {
+    pub source_name: String,
+    pub version: String,
+    pub update_tag: Option<String>,
+    pub checked: bool,
+}
+
+async fn last_patches(db: &SqlitePool, app_id: i64) -> Result<Option<Vec<BuiltPatch>>> {
+    let plan: Option<(Option<sqlx::types::Json<Vec<builds::PlannedBundle>>>,)> = sqlx::query_as(
+        "SELECT json_extract(b.plan, '$.bundles') FROM build b JOIN profile p ON p.id = b.profile_id
+         WHERE p.app_id = ? AND b.status = 'succeeded' ORDER BY b.finished_at DESC, b.id DESC LIMIT 1",
+    )
+    .bind(app_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((bundles,)) = plan else { return Ok(None) };
+    let mut patches = Vec::new();
+    for bundle in bundles.map(|b| b.0).unwrap_or_default() {
+        // Release tags can differ from the version in the bundle manifest.
+        let source: Option<(Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
+            "SELECT b.tag, s.pinned_tag, s.latest_tag, s.last_error IS NULL
+             FROM patch_source s LEFT JOIN bundle b ON b.source_id = s.id AND b.sha256 = ?
+             WHERE s.id = ? AND s.enabled = 1 ORDER BY b.fetched_at DESC LIMIT 1",
+        )
+        .bind(&bundle.sha256)
+        .bind(bundle.source_id)
+        .fetch_optional(db)
+        .await?;
+        let (tag, pinned, latest, ok) = source.unwrap_or_default();
+        let current = tag.as_deref().unwrap_or(&bundle.version);
+        let checked = ok && latest.is_some();
+        let update_tag = pinned
+            .into_iter()
+            .chain(latest)
+            .filter(|t| crate::sources::compare_tags(t, current).is_gt())
+            .max_by(|a, b| crate::sources::compare_tags(a, b));
+        patches.push(BuiltPatch {
+            source_name: bundle.source_name,
+            version: bundle.version,
+            update_tag,
+            checked,
+        });
+    }
+    Ok(Some(patches))
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -140,6 +190,7 @@ pub(crate) async fn load(db: &SqlitePool, id: i64) -> Result<App> {
 
 async fn view(db: &SqlitePool, app: App) -> Result<AppView> {
     Ok(AppView {
+        last_patches: last_patches(db, app.id).await?,
         profiles: profiles::list_for_app(db, app.id).await?,
         app,
     })
