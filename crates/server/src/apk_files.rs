@@ -156,7 +156,19 @@ pub async fn add(
         )));
     }
     let known = versions::expected_signers(state, &app.package_name).await?;
-    check_signer(&app, &info.signers, &known, original_name)?;
+    if let Err(e) = check_signer(&app, &info.signers, &known, original_name) {
+        let _ = crate::notifications::put(
+            state,
+            &format!("signer:{}", app.id),
+            "signer",
+            &format!("{} signature check failed", app.name),
+            "Verify the APK and signing certificate",
+            &format!("/apps/{}", app.id),
+            true,
+        )
+        .await;
+        return Err(e);
+    }
 
     let (sha256, size) = hash_file(tmp).await?;
     let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM apk_file WHERE app_id = ? AND sha256 = ?")
@@ -212,6 +224,8 @@ pub async fn add(
             return Err(e);
         }
     };
+    let _ = crate::notifications::clear(state, &format!("signer:{}", app.id)).await;
+    state.activity.notify_one();
     load(&state.db, res.last_insert_rowid()).await
 }
 

@@ -145,6 +145,7 @@ pub const PHASE_MARKER: &str = "::phase::";
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Event {
+    Notifications,
     /// A build was queued, started or finished. Fetch it for the details.
     Build {
         id: i64,
@@ -152,7 +153,11 @@ pub enum Event {
         status: BuildStatus,
     },
     /// Log line `index` (counting from 0) of a running build.
-    BuildLog { id: i64, index: usize, line: String },
+    BuildLog {
+        id: i64,
+        index: usize,
+        line: String,
+    },
 }
 
 /// The running build, if any.

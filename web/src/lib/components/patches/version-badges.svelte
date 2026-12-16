@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import type { AppTarget } from '#lib/api/gen/AppTarget.js';
 
@@ -22,8 +23,8 @@
 		</Badge>
 	{/each}
 	{#if targets.length > 1}
-		<button type="button" class="text-muted-foreground hover:text-foreground" onclick={() => (showAll = !showAll)}>
+		<Button variant="ghost" size="xs" aria-expanded={showAll} type="button" class="text-muted-foreground hover:text-foreground" onclick={() => (showAll = !showAll)}>
 			{showAll ? 'less' : `+${targets.length - 1}`}
-		</button>
+		</Button>
 	{/if}
 {/if}

@@ -4,4 +4,4 @@ import type { BuildStatus } from "./BuildStatus";
 /**
  * A change pushed to `/api/events` subscribers.
  */
-export type Event = { "type": "build", id: number, profile_id: number, status: BuildStatus, } | { "type": "build_log", id: number, index: number, line: string, };
+export type Event = { "type": "notifications" } | { "type": "build", id: number, profile_id: number, status: BuildStatus, } | { "type": "build_log", id: number, index: number, line: string, };

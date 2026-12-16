@@ -751,7 +751,12 @@ async fn browser_regressions() {
             200
         );
         let mut next = patches();
-        let mut wildcard = yt_patch("Wildcard", true, json!([]));
+        let mut level = option("Level", "Int", json!(2), Some("IntSlider"));
+        level["min"] = json!(0);
+        level["max"] = json!(10);
+        level["step"] = json!(1);
+        level["values"] = json!([{"label": "High", "value": 8}]);
+        let mut wildcard = yt_patch("Wildcard", true, json!([level]));
         wildcard["compatiblePackages"][0]["targets"][0]["version"] = Value::Null;
         next.as_array_mut().unwrap().push(wildcard);
         t.official_bundle(&c, "v2", next).await;

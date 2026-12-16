@@ -40,6 +40,8 @@ pub struct AppState {
     pub setup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Parsed bundle metadata by the bundle file's SHA-256.
     pub bundle_cache: Arc<Mutex<HashMap<String, Arc<BundleMetadata>>>>,
+    pub activity: Arc<tokio::sync::Notify>,
+    pub started: std::time::Instant,
     pub builds: Arc<crate::builds::Builds>,
     pub checks: Arc<crate::automation::Checks>,
     pub repo: Arc<crate::repo::Repo>,
@@ -75,6 +77,7 @@ impl AppState {
 
     /// Starts the build worker. Call once.
     pub fn start_worker(&self) {
+        tokio::spawn(crate::notifications::run(self.clone()));
         tokio::spawn(crate::builds::worker::run(self.clone()));
     }
 
@@ -114,6 +117,8 @@ impl AppState {
             sources_lock: Default::default(),
             bundle_cache: Default::default(),
             setup_lock: Default::default(),
+            activity: Default::default(),
+            started: std::time::Instant::now(),
             builds: Default::default(),
             checks: Default::default(),
             repo: Default::default(),

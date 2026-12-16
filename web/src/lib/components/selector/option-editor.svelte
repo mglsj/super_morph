@@ -1,4 +1,10 @@
 <script lang="ts">
+	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
+	import { Slider } from '#lib/components/ui/slider/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
+	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
 	import { identifier } from '#lib/forms.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -119,39 +125,38 @@
 
 <div class="grid gap-2 py-3 text-sm">
 	<div class="flex flex-wrap items-center gap-2">
-		<label for={id} class="font-medium">{option.title ?? option.key}</label>
+		<Label for={id} class="font-medium">{option.title ?? option.key}</Label>
 		{#if option.required}
 			<Badge variant={isEmpty(value) ? 'destructive' : 'outline'}>Required</Badge>
 		{/if}
 		{#if changed}
-			<button type="button" onclick={reset} title="Reset to the default">
+			<Button type="button" variant="ghost" size="xs" onclick={reset} title="Reset to the default">
 				<Badge variant="secondary" class="hover:bg-secondary/70 cursor-pointer">
 					Changed <RotateCcw class="size-3" />
 				</Badge>
-			</button>
+			</Button>
 		{/if}
 	</div>
 	{#if option.description}<p class="text-muted-foreground -mt-1">{option.description}</p>{/if}
 
 	{#if option.values?.length}
-		<div class="flex flex-wrap gap-1.5">
+		<ToggleGroup.Root
+			type="single" variant="outline" size="sm" spacing={1} class="max-w-full flex-wrap"
+			aria-label={option.title ?? option.key}
+			bind:value={() => option.values?.find(p => sameValue(p.value, value))?.label ?? '', (label: string) => {
+				const preset = option.values?.find(p => p.label === label);
+				if (preset) value = structuredClone($state.snapshot(preset.value));
+			}}
+		>
 			{#each option.values as preset (preset.label)}
-				{@const on = sameValue(preset.value, value)}
-				<button
-					type="button"
-					class="hover:bg-accent inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors {on
-						? 'border-primary bg-primary text-primary-foreground hover:bg-primary/90'
-						: ''}"
-					title={showValue(preset.value)}
-					onclick={() => (value = structuredClone($state.snapshot(preset.value)))}
-				>
+				<ToggleGroup.Item class="h-auto min-h-8 max-w-full whitespace-normal [overflow-wrap:anywhere]" value={preset.label} title={showValue(preset.value)}>
 					{#if isHex(preset.value)}
 						<span class="size-3 rounded-sm border" style:background-color={preset.value}></span>
 					{/if}
 					{preset.label}
-				</button>
+				</ToggleGroup.Item>
 			{/each}
-		</div>
+		</ToggleGroup.Root>
 	{/if}
 
 	{#if editor === 'switch'}
@@ -178,15 +183,16 @@
 		/>
 	{:else if editor === 'slider'}
 		<div class="flex items-center gap-3">
-			<input
+			<Slider
 				{id}
-				type="range"
-				class="accent-primary w-full max-w-md"
+				type="single"
+				aria-label={option.title ?? option.key}
+				class="w-full max-w-md"
 				min={option.min ?? 0}
 				max={option.max ?? 100}
 				step={option.step ?? (option.kind === 'IntSlider' ? 1 : 0.1)}
 				value={typeof value === 'number' ? value : (option.min ?? 0)}
-				oninput={(e) => (value = Number(e.currentTarget.value))}
+				onValueChange={(v) => (value = v)}
 			/>
 			<span class="w-14 text-right font-mono">{showValue(value)}</span>
 		</div>
@@ -240,28 +246,25 @@
 	{:else if editor === 'file' || editor === 'files'}
 		<div class="grid gap-2">
 			{#if editor === 'file'}
-				<select
+				<NativeSelect.Root class="w-full max-w-md"
 					{id}
-					class="border-input bg-background h-9 max-w-md rounded-md border px-3 text-sm shadow-xs"
 					value={typeof value === 'string' ? value : ''}
 					onchange={(e) => (value = e.currentTarget.value || (nullable ? null : option.default))}
 				>
-					<option value="">{option.default === null ? 'No file' : `Default (${showValue(option.default)})`}</option>
+					<NativeSelect.Option value="">{option.default === null ? 'No file' : `Default (${showValue(option.default)})`}</NativeSelect.Option>
 					{#each files as f (f.id)}
-						<option value={f.marker}>{f.original_name} · {formatBytes(f.size)}</option>
+						<NativeSelect.Option value={f.marker}>{f.original_name} · {formatBytes(f.size)}</NativeSelect.Option>
 					{/each}
-				</select>
+				</NativeSelect.Root>
 			{:else}
 				{@const chosen = Array.isArray(value) ? value : []}
 				<div class="grid gap-1">
 					{#each files as f (f.id)}
 						<label class="flex items-center gap-2">
-							<input
-								type="checkbox"
-								class="accent-primary"
+							<Checkbox
 								checked={chosen.includes(f.marker)}
-								onchange={(e) =>
-									(value = e.currentTarget.checked
+								onCheckedChange={(checked) =>
+									(value = checked
 										? [...chosen, f.marker]
 										: chosen.filter((m) => m !== f.marker))}
 							/>
@@ -273,10 +276,11 @@
 				</div>
 			{/if}
 			{#if files.length}
-				<details class="text-xs">
-					<summary class="text-muted-foreground hover:text-foreground w-fit cursor-pointer">
+				<Collapsible.Root class="text-xs">
+					<Collapsible.Trigger class="text-muted-foreground hover:text-foreground w-fit cursor-pointer">
 						Uploaded files for this profile ({files.length})
-					</summary>
+					</Collapsible.Trigger>
+					<Collapsible.Content>
 					<ul class="mt-1 grid gap-0.5">
 						{#each files as f (f.id)}
 							<li class="flex items-center gap-2">
@@ -295,7 +299,8 @@
 							</li>
 						{/each}
 					</ul>
-				</details>
+					</Collapsible.Content>
+				</Collapsible.Root>
 			{/if}
 			<div class="flex flex-wrap items-center gap-2">
 				<Button variant="outline" size="sm" disabled={uploading} onclick={() => document.getElementById(`${id}-upload`)?.click()}>

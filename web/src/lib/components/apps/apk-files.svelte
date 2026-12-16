@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Progress } from '#lib/components/ui/progress/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
@@ -104,9 +105,7 @@
 						{progress < 1 ? `${Math.round(progress * 100)}%` : 'Reading the APK…'}
 					</span>
 				</div>
-				<div class="bg-muted h-1.5 overflow-hidden rounded-full">
-					<div class="bg-primary h-full transition-[width]" style="width: {progress * 100}%"></div>
-				</div>
+				<Progress value={progress * 100} aria-label="APK upload" />
 			</div>
 		{/if}
 		{#if missing.length}

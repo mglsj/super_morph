@@ -1,9 +1,9 @@
 <script lang="ts">
+	import * as InputGroup from '#lib/components/ui/input-group/index.js';
+	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
 	import { identifier } from '#lib/forms.js';
-	import { Input } from '#lib/components/ui/input/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import PatchCard from '#lib/components/patches/patch-card.svelte';
-	import { cn } from '#lib/utils.js';
 	import { isUniversal, sections, type PackageFilter } from '#lib/patches.js';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import Search from '@lucide/svelte/icons/search';
@@ -21,11 +21,11 @@
 	const selectedName = $derived(filter.kind === 'package' ? filter.name : null);
 	const selectedPackage = $derived(bundle.packages.find((p) => p.package_name === selectedName) ?? null);
 
-	const chip = (active: boolean) =>
-		cn(
-			'flex items-center gap-2 rounded-full border px-3 py-1 text-sm transition-colors',
-			active ? 'bg-primary text-primary-foreground border-transparent' : 'hover:bg-muted'
-		);
+	const groupValue = $derived(filter.kind === 'package' ? 'pkg:' + filter.name : filter.kind);
+	function choose(value: string) {
+		if (value === 'all' || value === 'universal') filter = { kind: value };
+		else if (value.startsWith('pkg:')) filter = { kind: 'package', name: value.slice(4) };
+	}
 </script>
 
 <div class="mx-auto grid max-w-5xl gap-6">
@@ -42,27 +42,25 @@
 		{/if}
 	</div>
 
-	<div class="flex flex-wrap gap-2">
-		<button class={chip(filter.kind === 'all')} onclick={() => (filter = { kind: 'all' })}>
+	<ToggleGroup.Root type="single" variant="outline" spacing={2} class="max-w-full flex-wrap"
+		aria-label="Filter packages" bind:value={() => groupValue, choose}>
+		<ToggleGroup.Item value="all">
 			All <span class="opacity-70">{bundle.patches.length}</span>
-		</button>
+		</ToggleGroup.Item>
 		{#each bundle.packages as pkg (pkg.package_name)}
-			<button
-				class={chip(filter.kind === 'package' && filter.name === pkg.package_name)}
-				onclick={() => (filter = { kind: 'package', name: pkg.package_name })}
-				title={pkg.package_name}
+			<ToggleGroup.Item class="h-auto min-h-8 max-w-full whitespace-normal [overflow-wrap:anywhere]" value={"pkg:" + pkg.package_name} title={pkg.package_name}
 			>
 				<span class="size-2.5 rounded-full" style:background-color={pkg.icon_color ?? 'currentColor'}></span>
 				{pkg.name ?? pkg.package_name}
 				<span class="opacity-70">{pkg.patch_count}</span>
-			</button>
+			</ToggleGroup.Item>
 		{/each}
 		{#if universalCount}
-			<button class={chip(filter.kind === 'universal')} onclick={() => (filter = { kind: 'universal' })}>
+			<ToggleGroup.Item value="universal">
 				<Globe class="size-3.5" /> Universal <span class="opacity-70">{universalCount}</span>
-			</button>
+			</ToggleGroup.Item>
 		{/if}
-	</div>
+	</ToggleGroup.Root>
 
 	{#if selectedPackage}
 		<div class="bg-muted/40 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border px-4 py-3 text-sm">
@@ -83,16 +81,16 @@
 	{/if}
 
 	<search class="relative">
-		<Search class="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-		<Input
-			type="search"
-			class="pl-9"
-			placeholder="Search patches by name or description"
-			aria-label="Search patches"
-			enterkeyhint="search"
-			{...identifier}
-			bind:value={query}
-		/>
+		<InputGroup.Root>
+			<InputGroup.Input type="search"
+				placeholder="Search patches by name or description"
+				aria-label="Search patches"
+				enterkeyhint="search"
+				{...identifier}
+				bind:value={query}
+			/>
+			<InputGroup.Addon><Search /></InputGroup.Addon>
+		</InputGroup.Root>
 	</search>
 
 	{#if shownCount === 0}

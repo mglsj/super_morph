@@ -1,4 +1,8 @@
 <script lang="ts">
+	import * as Breadcrumb from '#lib/components/ui/breadcrumb/index.js';
+	import { Separator } from '#lib/components/ui/separator/index.js';
+	import NotificationBell from '#lib/components/activity/notification-bell.svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { setMode, userPrefersMode } from 'mode-watcher';
@@ -21,20 +25,38 @@
 	const theme = $derived(themes[userPrefersMode.current]);
 
 	const sections: Record<string, string> = {
-		apps: 'Apps', sources: 'Patch sources', builds: 'Builds', settings: 'Settings'
+		notifications: 'Notifications', apps: 'Apps', sources: 'Patch sources', builds: 'Builds', settings: 'Settings'
 	};
 	const section = $derived(sections[page.url.pathname.split('/')[1]] ?? 'Dashboard');
+	const parts = $derived(page.url.pathname.split('/'));
+	const detail = $derived(parts[3] === 'profiles' ? 'Patches' : parts[2] ? '#' + parts[2] : null);
 	let open = $state(initiallyOpen);
+	let content: HTMLDivElement;
+
+	afterNavigate(({ from, to }) => {
+		if (to && !to.url.hash && from?.url.pathname !== to.url.pathname) {
+			content.scrollTop = 0;
+		}
+	});
 </script>
 
-<Sidebar.Provider bind:open style="--sidebar-width: 17rem;">
+<Sidebar.Provider bind:open class="h-dvh min-h-0 overflow-hidden" style="--sidebar-width: 17rem;">
 	<AppSidebar username={data.me.username} />
-	<Sidebar.Inset class="min-w-0">
+	<Sidebar.Inset class="min-h-0 min-w-0 overflow-hidden">
 		<header class="flex h-14 shrink-0 items-center gap-3 border-b px-4 lg:px-6">
 			<Sidebar.Trigger aria-label="Menu" class="-ml-2 size-10 md:hidden" />
 			<Sidebar.Trigger aria-label="Toggle sidebar" aria-expanded={open} class="-ml-1 hidden md:inline-flex" />
-			<div class="bg-border h-4 w-px"></div>
-			<div class="flex-1 text-base font-medium">{section}</div>
+			<Separator orientation="vertical" class="data-vertical:h-4 data-vertical:self-center" />
+			<Breadcrumb.Root class="flex-1">
+				<Breadcrumb.List>
+					{#if detail}
+						<Breadcrumb.Item><Breadcrumb.Link href={'/' + parts[1]}>{section}</Breadcrumb.Link></Breadcrumb.Item>
+						<Breadcrumb.Separator />
+					{/if}
+					<Breadcrumb.Item><Breadcrumb.Page class="font-medium">{detail ?? section}</Breadcrumb.Page></Breadcrumb.Item>
+				</Breadcrumb.List>
+			</Breadcrumb.Root>
+			<NotificationBell />
 			<Button
 				variant="ghost"
 				size="icon-sm"
@@ -46,6 +68,8 @@
 				<theme.icon />
 			</Button>
 		</header>
-		<div class="@container/main p-4 lg:p-6">{@render children()}</div>
+		<div bind:this={content} data-slot="page-content" class="@container/main min-h-0 flex-1 overflow-y-auto p-4 lg:p-6">
+			{@render children()}
+		</div>
 	</Sidebar.Inset>
 </Sidebar.Provider>

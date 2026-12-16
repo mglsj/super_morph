@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import * as Dialog from '#lib/components/ui/dialog/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
+	import * as Dialog from '#lib/components/ui/alert-dialog/index.js';
 
 	let {
 		open = $bindable(false),
@@ -32,8 +31,8 @@
 			<Dialog.Description>{description}</Dialog.Description>
 		</Dialog.Header>
 		<Dialog.Footer>
-			<Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
-			<Button variant={destructive ? 'destructive' : 'default'} disabled={busy} onclick={onconfirm}>{confirm}</Button>
+			<Dialog.Cancel disabled={busy}>Cancel</Dialog.Cancel>
+			<Dialog.Action variant={destructive ? 'destructive' : 'default'} disabled={busy} onclick={onconfirm}>{confirm}</Dialog.Action>
 		</Dialog.Footer>
 	</Dialog.Content>
 </Dialog.Root>

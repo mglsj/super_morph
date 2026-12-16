@@ -1,4 +1,6 @@
 <script lang="ts">
+	import * as Avatar from '#lib/components/ui/avatar/index.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import AddAppDialog from './apps/add-app-dialog.svelte';
@@ -12,6 +14,7 @@
 	import Package from '@lucide/svelte/icons/package';
 	import Hammer from '@lucide/svelte/icons/hammer';
 	import Settings from '@lucide/svelte/icons/settings';
+	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import X from '@lucide/svelte/icons/x';
@@ -96,15 +99,20 @@
 			</nav>
 		</Sidebar.Group>
 	</Sidebar.Content>
-	<Sidebar.Footer class="flex-row items-center border-t group-data-[collapsible=icon]:flex-col">
-		<span class="bg-sidebar-accent grid size-8 shrink-0 place-items-center rounded-full text-sm font-medium" title={username}>
-			{username.slice(0, 2).toUpperCase()}
-		</span>
-		<span class="flex-1 truncate text-sm font-medium group-data-[collapsible=icon]:hidden">
-			{username}
-		</span>
-		<Button variant="ghost" size="icon-sm" class="max-md:size-11" onclick={logout} aria-label="Sign out" title="Sign out">
-			<LogOut />
-		</Button>
+	<Sidebar.Footer class="border-t">
+		<DropdownMenu.Root>
+			<DropdownMenu.Trigger aria-label="Account menu" class="hover:bg-sidebar-accent flex w-full items-center gap-2 rounded-lg text-sm">
+				<Avatar.Root>
+					<Avatar.Fallback>{username.slice(0, 2).toUpperCase()}</Avatar.Fallback>
+				</Avatar.Root>
+				<span class="flex-1 truncate text-left font-medium group-data-[collapsible=icon]:hidden">{username}</span>
+				<ChevronsUpDown class="size-4 group-data-[collapsible=icon]:hidden" />
+			</DropdownMenu.Trigger>
+			<DropdownMenu.Content side="top" align="start" class="w-52">
+				<DropdownMenu.Label class="truncate">{username}</DropdownMenu.Label>
+				<DropdownMenu.Separator />
+				<DropdownMenu.Item onSelect={logout}><LogOut /> Sign out</DropdownMenu.Item>
+			</DropdownMenu.Content>
+		</DropdownMenu.Root>
 	</Sidebar.Footer>
 </Sidebar.Root>

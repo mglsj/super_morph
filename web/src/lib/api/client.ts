@@ -76,8 +76,29 @@ async function request<T>(fetchFn: Fetch, method: string, path: string, body?: u
 	return (await res.json().catch(() => null)) as T;
 }
 
+export type Notice = {
+	id: number; kind: string; title: string; detail: string; href: string; attention: boolean;
+	updated_at: number; read_at: number | null; dismissed_at: number | null; resolved_at: number | null;
+};
+export type Preferences = { retention: number; successes: boolean; updates: boolean; automatic: boolean };
+export type Feed = { unread: number; more: boolean; items: Notice[]; preferences: Preferences };
+export type AgentSettings = {
+	enabled: boolean; scopes: string[]; endpoint: string | null;
+	credentials: { id: number; name: string; scopes: string; expires_at: number; last_used: number | null; revoked_at: number | null }[];
+	audit: { actor: string; tool: string; target: number | null; result: string; created_at: number }[];
+};
+
 /** API calls. Pass SvelteKit's `fetch` from `load` functions. */
 export const api = (fetchFn: Fetch = fetch) => ({
+	notifications: (view = 'all', q = '', offset = 0) =>
+		request<Feed>(fetchFn, 'GET', '/notifications?' + new URLSearchParams({ view, q, offset: String(offset) })),
+	changeNotice: (action: string, id?: number) => request<{changed: number}>(fetchFn, 'POST', '/notifications', {action, id}),
+	savePreferences: (p: Preferences) => request<Preferences>(fetchFn, 'PUT', '/notifications/preferences', p),
+	agents: () => request<AgentSettings>(fetchFn, 'GET', '/agents'),
+	enableAgents: (enabled: boolean) => request<{enabled: boolean}>(fetchFn, 'PUT', '/agents', {enabled}),
+	createAgent: (name: string, days: number, scopes: string[]) =>
+		request<{token: string}>(fetchFn, 'POST', '/agents', {name, days, scopes}),
+	revokeAgent: (id: number) => request<OkResponse>(fetchFn, 'DELETE', '/agents/' + id),
 	setupStatus: () => request<SetupStatus>(fetchFn, 'GET', '/setup/status'),
 	setup: (c: Credentials) => request<Me>(fetchFn, 'POST', '/setup', c),
 	login: (c: Credentials) => request<Me>(fetchFn, 'POST', '/auth/login', c),

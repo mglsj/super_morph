@@ -1,4 +1,6 @@
 <script lang="ts">
+	import * as Empty from '#lib/components/ui/empty/index.js';
+	import * as Item from '#lib/components/ui/item/index.js';
 	import AddAppDialog from '#lib/components/apps/add-app-dialog.svelte';
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
 	import { appIconUrl } from '#lib/apps.js';
@@ -22,10 +24,9 @@
 	{#if data.apps.length}
 		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 			{#each data.apps as app (app.id)}
-				<a
-					href="/apps/{app.id}"
-					class="bg-card hover:border-foreground/20 flex items-center gap-3 rounded-lg border p-4 transition-colors"
-				>
+				<Item.Root variant="outline" class="hover:border-foreground/20 min-w-0 flex-nowrap">
+					{#snippet child({ props })}
+					<a {...props} href="/apps/{app.id}">
 					<AppIcon name={app.name} color={app.icon_color} src={appIconUrl(app)} />
 					<!-- The count shares the name's line, so the package name gets the full width. -->
 					<div class="grid min-w-0 flex-1 gap-0.5">
@@ -36,16 +37,18 @@
 						<div class="text-muted-foreground truncate text-xs" title={app.package_name}>{app.package_name}</div>
 					</div>
 				</a>
+					{/snippet}
+				</Item.Root>
 			{/each}
 		</div>
 	{:else}
-		<div class="grid place-items-center gap-3 rounded-lg border border-dashed py-16 text-center">
-			<Smartphone class="text-muted-foreground size-8" />
-			<div>
-				<p class="font-medium">No apps yet</p>
-				<p class="text-muted-foreground text-sm">Add an app to choose its patches.</p>
-			</div>
+		<Empty.Root class="border">
+			<Empty.Header>
+				<Empty.Media variant="icon"><Smartphone /></Empty.Media>
+				<Empty.Title>No apps yet</Empty.Title>
+				<Empty.Description>Add an app to choose its patches.</Empty.Description>
+			</Empty.Header>
 			<AddAppDialog />
-		</div>
+		</Empty.Root>
 	{/if}
 </div>

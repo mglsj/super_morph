@@ -79,6 +79,8 @@ pub async fn export(state: &AppState, passphrase: &str) -> ApiResult<(std::fs::F
         .await?;
     let copy = open(&db_path).await?;
     sqlx::query("DELETE FROM session").execute(&copy).await?;
+    sqlx::query("DELETE FROM agent_credentials").execute(&copy).await?;
+    sqlx::query("UPDATE agent_config SET enabled=0").execute(&copy).await?;
     secrets::decrypt_stored(&copy, &state.secrets).await?;
     let keys: Vec<String> = sqlx::query_scalar(FILE_KEYS).fetch_all(&copy).await?;
     let mut files = Vec::new();
@@ -341,6 +343,10 @@ async fn copy_tables(db: &SqlitePool, backup: &Path) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     }
+    sqlx::query("DELETE FROM agent_credentials").execute(&mut *tx).await?;
+    sqlx::query("UPDATE agent_config SET enabled=0")
+        .execute(&mut *tx)
+        .await?;
     tidy_after_restore(&mut tx).await?;
     tx.commit().await?;
     Ok(())

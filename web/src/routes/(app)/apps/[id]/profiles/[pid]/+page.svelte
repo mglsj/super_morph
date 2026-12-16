@@ -1,11 +1,12 @@
 <script lang="ts">
+	import * as InputGroup from '#lib/components/ui/input-group/index.js';
+	import { ButtonGroup } from '#lib/components/ui/button-group/index.js';
 	import { identifier } from '#lib/forms.js';
 	import { beforeNavigate } from '$app/navigation';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import { Input } from '#lib/components/ui/input/index.js';
 	import AppIcon from '#lib/components/apps/app-icon.svelte';
 	import { appIconUrl } from '#lib/apps.js';
 	import ConfirmDialog from '#lib/components/app/confirm-dialog.svelte';
@@ -186,16 +187,16 @@
 	>
 		<div class="flex flex-wrap items-center gap-3">
 			<search class="relative min-w-48 flex-1">
-				<Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-				<Input
-					type="search"
-					class="pl-8"
-					placeholder="Search patches"
-					aria-label="Search patches"
-					enterkeyhint="search"
-					{...identifier}
-					bind:value={query}
-				/>
+				<InputGroup.Root>
+					<InputGroup.Input type="search"
+						placeholder="Search patches"
+						aria-label="Search patches"
+						enterkeyhint="search"
+						{...identifier}
+						bind:value={query}
+					/>
+					<InputGroup.Addon><Search /></InputGroup.Addon>
+				</InputGroup.Root>
 			</search>
 			<!-- One group, so Save never wraps away from Discard. -->
 			<div class="flex items-center gap-3">
@@ -238,11 +239,11 @@
 					{/if}
 				</div>
 				{#if s.bundle_version}
-					<div class="flex gap-1">
+					<ButtonGroup aria-label="Select patches">
 						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'defaults')}>Defaults</Button>
 						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'all')}>All</Button>
 						<Button variant="ghost" size="sm" onclick={() => bulk(s, 'none')}>None</Button>
-					</div>
+					</ButtonGroup>
 				{/if}
 			</div>
 

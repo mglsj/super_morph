@@ -1,13 +1,17 @@
 <script lang="ts">
+	import * as Chart from '#lib/components/ui/chart/index.js';
+	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
+	import * as Empty from '#lib/components/ui/empty/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
-	import { Button } from '#lib/components/ui/button/index.js';
+	import { AreaChart } from 'layerchart';
 	import type { BuildView } from '#lib/api/gen/BuildView.js';
 	import { plural } from '#lib/format.js';
 
 	let { builds, limit }: { builds: BuildView[]; limit: number } = $props();
 	let range = $state(7);
-	let selected = $state<number | null>(null);
+	let width = $state(0);
 	let today = $state(new Date());
 	onMount(() => {
 		const timer = setInterval(() => (today = new Date()), 60000);
@@ -22,18 +26,19 @@
 		end.setDate(end.getDate() + 1);
 		const rows = builds.filter(b => b.queued_at * 1000 >= +start && b.queued_at * 1000 < +end);
 		return {
-			label: dateLabel.format(start),
+			index: i, label: dateLabel.format(start),
 			total: rows.length,
 			succeeded: rows.filter(b => b.status === 'succeeded').length
 		};
 	}));
 	const total = $derived(days.reduce((sum, d) => sum + d.total, 0));
-	const peak = $derived(Math.max(1, ...days.map(d => d.total)));
-	const current = $derived(selected === null ? null : days[selected]);
-	const x = (i: number) => i * 100 / (range - 1);
-	const y = (n: number) => 100 - n * 94 / peak;
-	const ticks = $derived(Array.from({ length: 7 }, (_, i) => Math.round(i * (range - 1) / 6)));
-	const points = $derived(days.map((d, i) => `${x(i)},${y(d.total)}`).join(' '));
+	const labels = $derived(width < 500 ? 3 : 7);
+	const ticks = $derived(Array.from({ length: labels }, (_, i) => Math.round(i * (range - 1) / (labels - 1))));
+	const config = {
+		total: { label: 'Builds', color: 'var(--foreground)' },
+		succeeded: { label: 'Succeeded', color: 'var(--success)' }
+	} satisfies Chart.ChartConfig;
+	const dayLabel = (index: number) => days[index]?.label ?? '';
 </script>
 
 <Card.Root class="gap-5 p-4 lg:p-5">
@@ -44,60 +49,54 @@
 				{plural(total, 'build')} in the last {range} days{builds.length >= limit ? ` · Latest ${limit} builds only` : ''}
 			</p>
 		</div>
-		<div class="bg-muted flex rounded-lg p-1">
+		<ToggleGroup.Root type="single" variant="outline" size="sm" aria-label="Activity period"
+			bind:value={() => String(range), (v: string) => { if (v) range = Number(v); }}>
 			{#each [7, 14, 30] as n}
-				<Button size="sm" variant="ghost" aria-pressed={range === n}
-					class="aria-pressed:bg-background aria-pressed:shadow-sm"
-					onclick={() => { range = n; selected = null; }}>{n} days</Button>
+				<ToggleGroup.Item value={String(n)}>{n} days</ToggleGroup.Item>
 			{/each}
-		</div>
+		</ToggleGroup.Root>
 	</div>
 	{#if total}
-		<div class="relative mx-1 mt-2 mb-6 h-36 sm:h-44">
-			<svg viewBox="0 0 100 100" preserveAspectRatio="none" class="size-full overflow-visible" aria-hidden="true">
-				<defs>
-					<linearGradient id="build-fill" x1="0" x2="0" y1="0" y2="1">
-						<stop offset="0%" stop-color="currentColor" stop-opacity=".28" />
-						<stop offset="100%" stop-color="currentColor" stop-opacity=".025" />
-					</linearGradient>
-				</defs>
-				{#each [0, 25, 50, 75, 100] as line}
-					<line x1="0" x2="100" y1={line} y2={line} class="stroke-border" vector-effect="non-scaling-stroke" />
-				{/each}
-				<polygon points="0,100 {points} 100,100" fill="url(#build-fill)" />
-				<polyline {points} fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
-			</svg>
-			{#each days as d, i}
-				{#if d.total || selected === i}
-					<span class="bg-foreground ring-background pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2"
-						style:left="{x(i)}%" style:top="{y(d.total)}%"></span>
-				{/if}
-				<button
-					class="absolute inset-y-0 hover:bg-foreground/5 focus-visible:ring-1"
-					style:left="{Math.max(0, x(i - 0.5))}%"
-					style:width="{(i === 0 || i === range - 1 ? 50 : 100) / (range - 1)}%"
-					aria-label="{d.label}, {plural(d.total, 'build')}, {d.succeeded} succeeded"
-					onkeydown={(event) => {
-						if (event.key === 'Escape') selected = null;
-					}}
-					onfocus={() => selected = i} onblur={() => selected = null}
-					onpointerenter={() => selected = i} onpointerleave={() => selected = null}
-					onclick={() => selected = i}
-				></button>
-				{#if ticks.includes(i)}
-					<span class={['text-muted-foreground absolute top-full mt-2 text-xs whitespace-nowrap', i !== 0 && i !== range - 1 && i !== Math.floor(range / 2) && '@max-2xl/main:hidden']}
-						style:left="{x(i)}%" style:transform="translateX(-{i === 0 ? 0 : i === range - 1 ? 100 : 50}%)">{d.label}</span>
-				{/if}
-			{/each}
-			{#if current && selected !== null}
-				<div class="bg-popover text-popover-foreground pointer-events-none absolute top-0 rounded-lg border p-3 text-xs shadow-sm"
-					style:left="clamp(0px, calc({x(selected)}% - 5rem), 100% - 10rem)" role="status">
-					<div class="font-medium">{current.label}</div>
-					{plural(current.total, 'build')} · {current.succeeded} succeeded
-				</div>
-			{/if}
+		<div bind:clientWidth={width} class="min-w-0">
+			<Chart.Container {config} class="h-48 w-full aspect-auto">
+				<AreaChart
+					data={days}
+					x="index"
+					yDomain={[0, Math.max(1, ...days.map(d => d.total))]}
+					seriesLayout="overlap"
+					series={[
+						{ key: 'total', value: 'total', label: config.total.label, color: 'var(--color-total)' },
+						{ key: 'succeeded', value: 'succeeded', label: config.succeeded.label, color: 'var(--color-succeeded)' }
+					]}
+					axis="x"
+					padding={{ left: 22, right: 22, top: 8 }}
+					props={{ xAxis: { ticks, format: dayLabel } }}
+				>
+					{#snippet tooltip()}
+						<Chart.Tooltip labelFormatter={dayLabel} />
+					{/snippet}
+				</AreaChart>
+			</Chart.Container>
 		</div>
+		<Collapsible.Root>
+			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+				<div class="flex gap-3">
+					<span class="flex items-center gap-1"><span class="bg-foreground size-2 rounded-full"></span>Builds</span>
+					<span class="flex items-center gap-1"><span class="bg-success size-2 rounded-full"></span>Succeeded</span>
+				</div>
+				<Collapsible.Trigger class="text-muted-foreground hover:text-foreground underline underline-offset-4">Daily totals</Collapsible.Trigger>
+			</div>
+			<Collapsible.Content>
+				<dl class="mt-2 grid gap-1 text-sm">
+					{#each days as day}
+						<div class="flex justify-between gap-2">
+							<dt>{day.label}</dt><dd>{plural(day.total, 'build')} · {day.succeeded} succeeded</dd>
+						</div>
+					{/each}
+				</dl>
+			</Collapsible.Content>
+		</Collapsible.Root>
 	{:else}
-		<p class="text-muted-foreground grid h-32 place-items-center rounded-lg border border-dashed text-sm">No builds in this period.</p>
+		<Empty.Root class="border"><Empty.Description>No builds in this period.</Empty.Description></Empty.Root>
 	{/if}
 </Card.Root>

@@ -51,6 +51,7 @@
 	$effect(() => {
 		const id = build.id;
 		return onServerEvent((e) => {
+			if (e.type === 'notifications') return;
 			if (e.type === 'lagged') refresh();
 			else if (e.id !== id) return;
 			else if (e.type === 'build') refresh();

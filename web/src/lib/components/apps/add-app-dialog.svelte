@@ -1,18 +1,17 @@
 <script lang="ts">
+	import * as Command from '#lib/components/ui/command/index.js';
 	import CommunityPatches from '#lib/components/sources/community-patches.svelte';
 	import { identifier } from '#lib/forms.js';
 	import { goto } from '$app/navigation';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import { Input } from '#lib/components/ui/input/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import AppIcon from './app-icon.svelte';
 	import { api, errorMessage } from '#lib/api/client.js';
 	import type { AvailablePackage } from '#lib/api/gen/AvailablePackage.js';
 	import Plus from '@lucide/svelte/icons/plus';
-	import Search from '@lucide/svelte/icons/search';
 
 	let { sidebar = false }: { sidebar?: boolean } = $props();
 	let open = $state(false);
@@ -78,68 +77,60 @@
 		{#if error}
 			<Alert.Root variant="destructive"><Alert.Description>{error}</Alert.Description></Alert.Root>
 		{/if}
-		<search class="relative">
-			<Search class="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-			<Input
-				type="search"
-				class="pl-8"
-				placeholder="Search or enter a package name"
-				aria-label="Search apps or enter a package name"
-				enterkeyhint="search"
-				{...identifier}
-				bind:value={query}
-			/>
-		</search>
-		<div class="-mx-2 grid max-h-96 gap-1 overflow-y-auto px-2">
-			{#if available === null && !error}
-				{#each [1, 2, 3] as i (i)}<Skeleton class="h-14 w-full" />{/each}
-			{:else}
-				{#if customAllowed}
-					<button
-						class="hover:bg-accent flex items-center gap-3 rounded-md p-2 text-left disabled:opacity-50"
-						disabled={busy !== null}
-						onclick={() => add(query.trim())}
-					>
-						<div class="bg-muted flex size-10 items-center justify-center rounded-xl"><Plus class="size-4" /></div>
-						<div class="min-w-0">
-							<div class="font-medium">Add {query.trim()}</div>
-							<div class="text-muted-foreground text-sm">Not in your patch sources: universal patches only</div>
-						</div>
-					</button>
-				{/if}
-				{#each shown as p (p.package_name)}
-					<button
-						class="hover:bg-accent flex items-center gap-3 rounded-md p-2 text-left disabled:opacity-50"
-						disabled={p.added || busy !== null}
-						onclick={() => add(p.package_name)}
-					>
-						<AppIcon name={p.name ?? p.package_name} color={p.icon_color} />
-						<div class="min-w-0 flex-1">
-							<div class="truncate font-medium">{p.name ?? p.package_name}</div>
-							<div class="text-muted-foreground truncate text-xs">{p.package_name}</div>
-						</div>
-						<div class="flex shrink-0 flex-col items-end gap-1 text-xs">
-							{#if p.added}
-								<Badge variant="secondary">Added</Badge>
-							{:else if p.recommended_version}
-								<span class="text-muted-foreground">{p.recommended_version}</span>
-							{/if}
-							<span class="text-muted-foreground">
-								{p.sources.reduce((n, s) => n + s.patch_count, 0)} patches
-							</span>
-						</div>
-					</button>
+		<Command.Root shouldFilter={false} class="min-w-0">
+			<Command.Input placeholder="Search or enter a package name"
+					aria-label="Search apps or enter a package name"
+					enterkeyhint="search"
+					{...identifier}
+					bind:value={query}
+				/>
+			<Command.List aria-label="Available apps">
+				{#if available === null && !error}
+					{#each [1, 2, 3] as i (i)}<Skeleton class="h-14 w-full" />{/each}
 				{:else}
-					{#if !customAllowed}
-						<p class="text-muted-foreground py-6 text-center text-sm">
-							{available?.length
-								? 'No match. Type a full package name to add it anyway.'
-								: 'No patch bundles downloaded yet. Refresh a patch source first, or type a package name.'}
-						</p>
+					{#if customAllowed}
+						<Command.Item value={"custom:" + query.trim()} disabled={busy !== null}
+							onSelect={() => add(query.trim())}
+						>
+							<div class="bg-muted flex size-10 items-center justify-center rounded-xl"><Plus class="size-4" /></div>
+							<div class="min-w-0 [overflow-wrap:anywhere]">
+								<div class="font-medium">Add {query.trim()}</div>
+								<div class="text-muted-foreground text-sm">Not in your patch sources: universal patches only</div>
+							</div>
+						</Command.Item>
 					{/if}
-				{/each}
-			{/if}
-		</div>
+					{#each shown as p (p.package_name)}
+						<Command.Item value={p.package_name} disabled={p.added || busy !== null}
+							onSelect={() => add(p.package_name)}
+						>
+							<AppIcon name={p.name ?? p.package_name} color={p.icon_color} />
+							<div class="min-w-0 flex-1">
+								<div class="truncate font-medium">{p.name ?? p.package_name}</div>
+								<div class="text-muted-foreground truncate text-xs">{p.package_name}</div>
+							</div>
+							<div class="flex shrink-0 flex-col items-end gap-1 text-xs">
+								{#if p.added}
+									<Badge variant="secondary">Added</Badge>
+								{:else if p.recommended_version}
+									<span class="text-muted-foreground">{p.recommended_version}</span>
+								{/if}
+								<span class="text-muted-foreground">
+									{p.sources.reduce((n, s) => n + s.patch_count, 0)} patches
+								</span>
+							</div>
+						</Command.Item>
+					{:else}
+						{#if !customAllowed}
+							<p class="text-muted-foreground py-6 text-center text-sm">
+								{available?.length
+									? 'No match. Type a full package name to add it anyway.'
+									: 'No patch bundles downloaded yet. Refresh a patch source first, or type a package name.'}
+							</p>
+						{/if}
+					{/each}
+				{/if}
+			</Command.List>
+		</Command.Root>
 		{#if query.trim() && shown.length === 0}
 			<!-- None of the downloaded bundles patches it: a community bundle may. -->
 			<div class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">

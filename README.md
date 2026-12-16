@@ -7,6 +7,7 @@ Your own server for patched Android apps. It downloads an app's APK, patches it 
 - **Pick patches your way.** A full patch selector with options, per-app build profiles and live build logs.
 - **Updates on your phone.** A signed F-Droid repo (F-Droid, Droid-ify, Neo Store) and Obtainium support, both with QR codes.
 - **Stays current.** Checks for new patches and app versions every few hours and rebuilds what changed.
+- **[Notifications and MCP](docs/activity.md).** Follow build failures, missing APKs and updates. Optionally grant agents scoped access to diagnostics and build actions.
 - **Yours to keep.** One admin account, encrypted secrets, exportable signing keys, one-file backup and restore.
 
 ## Quick start

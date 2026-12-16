@@ -1,4 +1,5 @@
 <script lang="ts">
+	import * as Field from '#lib/components/ui/field/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -44,7 +45,7 @@
 			<Alert.Description>{error}</Alert.Description>
 		</Alert.Root>
 	{/if}
-	<div class="grid gap-2">
+	<Field.Field>
 		<Label for="username">Username</Label>
 		<Input
 			id="username"
@@ -55,8 +56,8 @@
 			{...identifier}
 			bind:value={username}
 		/>
-	</div>
-	<div class="grid gap-2">
+	</Field.Field>
+	<Field.Field>
 		<Label for="password">Password</Label>
 		<Input
 			id="password"
@@ -71,12 +72,12 @@
 			bind:value={password}
 		/>
 		{#if newPassword}
-			<p id="password-hint" class="text-muted-foreground text-sm">At least 8 characters.</p>
+			<Field.Description id="password-hint">At least 8 characters.</Field.Description>
 		{/if}
 		<div class="flex items-center gap-2">
 			<Checkbox id="show-password" bind:checked={showPassword} />
 			<Label for="show-password" class="font-normal">Show password</Label>
 		</div>
-	</div>
+	</Field.Field>
 	<Button type="submit" disabled={busy}>{submitLabel}</Button>
 </form>

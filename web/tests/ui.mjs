@@ -1,4 +1,5 @@
 // Started by the browser_regressions Rust test against a temporary server.
+import { checkActivity } from './activity.mjs';
 import assert from 'node:assert/strict';
 import { stat } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
@@ -29,17 +30,43 @@ try {
 	await button('Sign in').click();
 	await page.waitForURL(baseURL + '/');
 
+	await checkActivity(page, width);
 	for (const path of ['/', '/apps', '/apps/1', '/sources', '/builds', '/builds/1', '/settings', '/downloads', selector]) {
 		await page.goto(path);
 		await page.waitForFunction(() => document.body.innerText.trim().length > 20);
 		await page.evaluate(() => document.fonts.ready);
 		if (path === '/') {
-			await button('30 days').click();
-			assert.equal(await button('30 days').getAttribute('aria-pressed'), 'true');
-			await button('7 days').click();
-			await page.getByRole('button', { name: /1 build, 1 succeeded/ }).click();
-			await page.getByRole('status').filter({ hasText: '1 succeeded' }).waitFor();
-			await button('7 days').click();
+			await page.getByRole('table', { name: 'Build history' }).waitFor();
+			await page.locator('[data-slot="chart"] svg path:visible').first().waitFor();
+			for (const days of [30, 14, 7]) {
+				const period = page.getByRole('radio', { name: days + ' days', exact: true });
+				await period.click();
+				await period.click();
+				assert.equal(await period.isChecked(), true);
+				await button('Daily totals').click();
+				await page.getByText('1 build · 1 succeeded', { exact: true }).waitFor();
+				assert.equal(await page.locator('dl dt').count(), days);
+				if (days === 30) {
+					const header = page.locator('main > header');
+					const content = page.locator('[data-slot="page-content"]');
+					const original = page.viewportSize();
+					const sizes = width < 768 ? [original, { width: 718, height: 768 }] : [original];
+					for (const size of sizes) {
+						await page.setViewportSize(size);
+						await content.evaluate((el) => el.scrollTop = 0);
+						const top = (await header.boundingBox()).y;
+						assert.ok(top >= 0 && top <= 8);
+						await content.evaluate((el) => el.scrollTop = el.scrollHeight);
+						assert.ok(await content.evaluate((el) => el.scrollTop > 0));
+						assert.equal((await header.boundingBox()).y, top);
+						assert.equal(await page.evaluate(() => window.scrollY), 0);
+					}
+					await page.setViewportSize(original);
+					await content.evaluate((el) => el.scrollTop = 0);
+				}
+				await button('Daily totals').click();
+				await page.locator('dl dt').first().waitFor({ state: 'hidden' });
+			}
 			if (process.env.UI_SCREENSHOTS) {
 				await page.screenshot({ path: process.env.UI_SCREENSHOTS + '/dashboard-' + width + '.png', fullPage: true });
 			}
@@ -51,6 +78,20 @@ try {
 		}
 	}
 
+	await page.locator('[data-slot="breadcrumb-page"]').filter({ hasText: 'Patches' }).waitFor();
+	const patchSearch = page.getByLabel('Search patches', { exact: true });
+	await patchSearch.fill('Wildcard');
+	await page.getByRole('checkbox', { name: 'Hide ads' }).waitFor({ state: 'hidden' });
+	await patchSearch.fill('');
+	await button('Options for Wildcard').click();
+	const slider = page.getByRole('slider', { name: 'Level' });
+	await slider.press('ArrowRight');
+	assert.equal(await slider.getAttribute('aria-valuenow'), '3');
+	await page.getByRole('radio', { name: 'High' }).click();
+	assert.equal(await slider.getAttribute('aria-valuenow'), '8');
+	await button('Changed').click();
+	assert.equal(await slider.getAttribute('aria-valuenow'), '2');
+	await button('Options for Wildcard').click();
 	const save = button('Save');
 	const banner = page.getByText(/new patch since you last saved/);
 	await banner.waitFor();
@@ -117,16 +158,30 @@ try {
 	await button('Add app').click();
 	const addDialog = page.getByRole('dialog', { name: 'Add app' });
 	await addDialog.waitFor();
+	const search = addDialog.getByRole('combobox');
+	await search.fill('com.example.custom');
+	await addDialog.getByRole('option', { name: /Add com.example.custom/ }).waitFor();
+	await search.fill('');
 	await page.keyboard.press('Escape');
 	await addDialog.waitFor({ state: 'hidden' });
 	await apps.click();
 	if (width < 768) await nav.waitFor({ state: 'hidden' });
 	await page.locator('a[href="/apps/1"]').click();
+	await button('Remove app').click();
+	const confirmation = page.getByRole('alertdialog');
+	await confirmation.getByRole('button', { name: 'Cancel' }).click();
+	await confirmation.waitFor({ state: 'hidden' });
+	await button('New profile').click();
+	const copyFrom = page.getByLabel('Start from');
+	await copyFrom.selectOption('1');
+	assert.equal(await copyFrom.inputValue(), '1');
+	await page.keyboard.press('Escape');
 	await button('Build').click();
 	await page.locator('a[href="/builds/2"]').first().click();
 	await page.getByText('Succeeded', { exact: true }).first().waitFor();
 	if (width < 768) await button('Menu').click();
-	await button('Sign out').click();
+	await button('Account menu').click();
+	await page.getByRole('menuitem', { name: 'Sign out' }).click();
 	await page.waitForURL('**/login');
 	await page.goto('/downloads');
 	await button('QR').click();

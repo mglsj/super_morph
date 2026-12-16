@@ -1,4 +1,5 @@
 <script lang="ts">
+	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -60,14 +61,13 @@
 			</div>
 			<div class="grid gap-2">
 				<Label for="copy-from">Start from</Label>
-				<select
+				<NativeSelect.Root
 					id="copy-from"
 					bind:value={copyFrom}
-					class="border-input bg-background h-9 rounded-md border px-3 text-sm shadow-xs"
 				>
-					<option value="">Default patches and settings</option>
-					{#each profiles as p (p.id)}<option value={String(p.id)}>A copy of {p.name}</option>{/each}
-				</select>
+					<NativeSelect.Option value="">Default patches and settings</NativeSelect.Option>
+					{#each profiles as p (p.id)}<NativeSelect.Option value={String(p.id)}>A copy of {p.name}</NativeSelect.Option>{/each}
+				</NativeSelect.Root>
 			</div>
 			<Dialog.Footer>
 				<Button type="submit" disabled={busy}>Create profile</Button>

@@ -133,6 +133,18 @@ pub fn router() -> Router<AppState> {
         .route("/builds/{id}/apk", get(builds::artifact))
         .route("/builds/{id}/rebuild", post(builds::rebuild))
         .route("/builds/{id}/cancel", post(builds::cancel))
+        .route(
+            "/agents",
+            get(crate::agents::list)
+                .post(crate::agents::create)
+                .put(crate::agents::enable),
+        )
+        .route("/agents/{id}", delete(crate::agents::revoke))
+        .route(
+            "/notifications",
+            get(crate::notifications::list).post(crate::notifications::change),
+        )
+        .route("/notifications/preferences", put(crate::notifications::save))
         .route("/events", get(builds::events))
         .route("/keystore", get(keystores::status))
         .route(

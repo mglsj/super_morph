@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ActivitySettings from '#lib/components/activity/activity-settings.svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as RadioGroup from '#lib/components/ui/radio-group/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -112,6 +113,7 @@
 		</p>
 	</div>
 
+	<ActivitySettings />
 	<Card.Root>
 		<Card.Header>
 			<Card.Title class="flex items-center gap-2"><CalendarClock class="size-4" /> Update checks</Card.Title>

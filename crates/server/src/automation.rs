@@ -117,6 +117,15 @@ pub async fn check(state: &AppState) -> ApiResult<CheckReport> {
 
     report.finished_at = now();
     settings::write(&state.db, LAST_CHECK, Some(&report)).await?;
+    state.activity.notify_one();
+    if let Err(e) = crate::notifications::checked(state, &report).await {
+        tracing::warn!(error=?e,"report notification failed")
+    }
+    if state.config.desktop_jar.is_none()
+        && let Ok(Ok(d)) = tokio::time::timeout(Duration::from_secs(8), state.desktop.status()).await
+    {
+        let _ = crate::notifications::desktop(state, &d).await;
+    }
     Ok(report)
 }
 

@@ -12,7 +12,14 @@ use crate::{
 };
 
 pub async fn desktop(_: AdminSession, State(state): State<AppState>) -> ApiResult<Json<DesktopStatus>> {
-    Ok(Json(state.desktop.status().await?))
+    status(&state).await
+}
+async fn status(state: &AppState) -> ApiResult<Json<DesktopStatus>> {
+    let d = state.desktop.status().await?;
+    if let Err(e) = crate::notifications::desktop(state, &d).await {
+        tracing::warn!(error=?e,"tool notification failed")
+    }
+    Ok(Json(d))
 }
 
 /// Installs the latest stable morphe-desktop; builds use it from then on.
@@ -22,7 +29,7 @@ pub async fn update_desktop(_: AdminSession, State(state): State<AppState>) -> A
         .update()
         .await
         .map_err(|e| ApiError::Upstream(format!("{e:#}")))?;
-    Ok(Json(state.desktop.status().await?))
+    status(&state).await
 }
 
 #[derive(Deserialize, TS)]
@@ -45,5 +52,5 @@ pub async fn activate_desktop(
     {
         return Err(ApiError::NotFound);
     }
-    Ok(Json(state.desktop.status().await?))
+    status(&state).await
 }

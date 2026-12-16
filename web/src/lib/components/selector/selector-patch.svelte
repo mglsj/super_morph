@@ -94,6 +94,7 @@
 				size="sm"
 				class="h-7 shrink-0"
 				onclick={() => (open = !open)}
+				aria-label="Options for {info.name}"
 				aria-expanded={open}
 				aria-controls="{id}-options"
 			>

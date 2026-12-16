@@ -22,8 +22,19 @@ pub fn router(state: AppState) -> Router {
         .fallback_service(spa)
         .layer(middleware::from_fn(web_cache));
     Router::new()
+        .route(
+            "/mcp",
+            axum::routing::post(crate::mcp::handle).layer(axum::extract::DefaultBodyLimit::max(65536)),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(crate::agents::metadata),
+        )
         .route("/healthz", get(|| async { "ok" }))
-        .nest("/api", api::router())
+        .nest(
+            "/api",
+            api::router().layer(middleware::from_fn_with_state(state.clone(), activity)),
+        )
         .route("/dl/{id}/{name}", get(api::builds::download_file))
         .route("/repo/{name}", get(api::repo::file))
         .route("/repo/{folder}/{name}", get(api::repo::icon))
@@ -31,6 +42,17 @@ pub fn router(state: AppState) -> Router {
         .fallback_service(spa)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn activity(axum::extract::State(s): axum::extract::State<AppState>, req: Request, next: Next) -> Response {
+    let changed = req.method() != axum::http::Method::GET
+        && !req.uri().path().starts_with("/notifications")
+        && !req.uri().path().starts_with("/agents");
+    let response = next.run(req).await;
+    if changed && response.status().is_success() {
+        s.activity.notify_one()
+    }
+    response
 }
 
 /// Hashed build files never change, so browsers keep them. Everything else
