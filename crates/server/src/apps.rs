@@ -89,6 +89,14 @@ pub struct BuiltPatch {
     pub checked: bool,
 }
 
+#[derive(Default, FromRow)]
+struct PatchReleaseRow {
+    built_tag: Option<String>,
+    pinned_tag: Option<String>,
+    latest_tag: Option<String>,
+    check_succeeded: bool,
+}
+
 async fn last_patches(db: &SqlitePool, app_id: i64) -> Result<Option<Vec<BuiltPatch>>> {
     let plan: Option<(Option<sqlx::types::Json<Vec<builds::PlannedBundle>>>,)> = sqlx::query_as(
         "SELECT json_extract(b.plan, '$.bundles') FROM build b JOIN profile p ON p.id = b.profile_id
@@ -101,21 +109,22 @@ async fn last_patches(db: &SqlitePool, app_id: i64) -> Result<Option<Vec<BuiltPa
     let mut patches = Vec::new();
     for bundle in bundles.map(|b| b.0).unwrap_or_default() {
         // Release tags can differ from the version in the bundle manifest.
-        let source: Option<(Option<String>, Option<String>, Option<String>, bool)> = sqlx::query_as(
-            "SELECT b.tag, s.pinned_tag, s.latest_tag, s.last_error IS NULL
+        let source = sqlx::query_as::<_, PatchReleaseRow>(
+            "SELECT b.tag AS built_tag, s.pinned_tag, s.latest_tag, s.last_error IS NULL AS check_succeeded
              FROM patch_source s LEFT JOIN bundle b ON b.source_id = s.id AND b.sha256 = ?
              WHERE s.id = ? AND s.enabled = 1 ORDER BY b.fetched_at DESC LIMIT 1",
         )
         .bind(&bundle.sha256)
         .bind(bundle.source_id)
         .fetch_optional(db)
-        .await?;
-        let (tag, pinned, latest, ok) = source.unwrap_or_default();
-        let current = tag.as_deref().unwrap_or(&bundle.version);
-        let checked = ok && latest.is_some();
-        let update_tag = pinned
+        .await?
+        .unwrap_or_default();
+        let current = source.built_tag.as_deref().unwrap_or(&bundle.version);
+        let checked = source.check_succeeded && source.latest_tag.is_some();
+        let update_tag = source
+            .pinned_tag
             .into_iter()
-            .chain(latest)
+            .chain(source.latest_tag)
             .filter(|t| crate::sources::compare_tags(t, current).is_gt())
             .max_by(|a, b| crate::sources::compare_tags(a, b));
         patches.push(BuiltPatch {
