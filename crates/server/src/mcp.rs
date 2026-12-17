@@ -252,7 +252,11 @@ async fn call(s: &AppState, name: &str, id: i64, args: &Value) -> ApiResult<Valu
         "list_notifications" => notifications::feed(s, Default::default()).await?,
         "list_apps" | "get_app" => {
             let mut out = vec![];
-            for a in apps::list_profiles(db).await?.into_iter().filter(|a| id == 0 || a.app.id == id) {
+            for a in apps::list_profiles(db)
+                .await?
+                .into_iter()
+                .filter(|a| id == 0 || a.app.id == id)
+            {
                 let mut profiles = vec![];
                 for p in a.profiles {
                     let mut row = json!({"id":p.id,"name":p.name,"enabled":p.enabled});

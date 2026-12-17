@@ -209,7 +209,11 @@ pub(crate) async fn load(db: &SqlitePool, id: i64) -> Result<App> {
 
 async fn view(db: &SqlitePool, app: App, with_patches: bool) -> Result<AppView> {
     Ok(AppView {
-        last_patches: if with_patches { last_patches(db, app.id).await? } else { None },
+        last_patches: if with_patches {
+            last_patches(db, app.id).await?
+        } else {
+            None
+        },
         profiles: profiles::list_for_app(db, app.id).await?,
         app,
     })

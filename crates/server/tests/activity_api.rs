@@ -90,9 +90,18 @@ async fn scoped_agents_are_opt_in_audited_expiring_and_revocable() {
         .await
         .unwrap();
     // A LAN address works without BASE_URL; a host name could be a rebound one.
-    assert_eq!(rpc_at(&t, "192.168.0.19:8080", token, "ping", json!({})).await.0, StatusCode::OK);
-    assert_eq!(rpc_at(&t, "[fd00::1]", token, "ping", json!({})).await.0, StatusCode::OK);
-    assert_eq!(rpc_at(&t, "attacker.example", token, "ping", json!({})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        rpc_at(&t, "192.168.0.19:8080", token, "ping", json!({})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rpc_at(&t, "[fd00::1]", token, "ping", json!({})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rpc_at(&t, "attacker.example", token, "ping", json!({})).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         t.call("DELETE", "/api/agents/1", None, Some(&c)).await.status,
         StatusCode::OK
@@ -179,7 +188,13 @@ async fn missing_apk_clears_after_upload_and_rebuild_recovers() {
         .await
         .unwrap();
     let open = feed().await.unwrap();
-    let failure = open["items"].as_array().unwrap().iter().find(|r| r["kind"] == "failure").unwrap().clone();
+    let failure = open["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "failure")
+        .unwrap()
+        .clone();
     assert!(failure["resolved_at"].is_null());
     assert_eq!(failure["href"], format!("/builds/{}", failed[0]));
     assert_eq!(
