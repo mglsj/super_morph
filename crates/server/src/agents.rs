@@ -102,10 +102,13 @@ pub async fn create(_: AdminSession, State(s): State<AppState>, Json(b): Json<Cr
     Ok(private(Json(json!({"id":id,"token":token})).into_response()))
 }
 pub async fn revoke(_: AdminSession, State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    sqlx::query("UPDATE agent_credentials SET revoked_at=unixepoch() WHERE id=?")
+    let r = sqlx::query("UPDATE agent_credentials SET revoked_at=coalesce(revoked_at,unixepoch()) WHERE id=?")
         .bind(id)
         .execute(&s.db)
         .await?;
+    if r.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
     Ok(Json(json!({"ok":true})))
 }
 
@@ -164,9 +167,11 @@ async fn introspect(s: &AppState, token: &str) -> Option<Principal> {
         .error_for_status()
         .ok()?;
     let data: Value = serde_json::from_slice(&res.bytes().await.ok()?).ok()?;
+    // RFC 7662 makes every member but `active` optional: check what is given.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     if data["active"] != true
-        || data["iss"] != issuer
-        || data["exp"].as_i64()? <= time::OffsetDateTime::now_utc().unix_timestamp()
+        || data.get("iss").is_some_and(|i| i != &Value::String(issuer))
+        || data.get("exp").is_some_and(|e| e.as_i64().is_none_or(|e| e <= now))
     {
         return None;
     }
@@ -177,11 +182,58 @@ async fn introspect(s: &AppState, token: &str) -> Option<Principal> {
     {
         return None;
     }
+    // Without `scope` the token grants nothing; `sub` names the actor when
+    // `client_id` is absent.
+    let actor = data["client_id"].as_str().or_else(|| data["sub"].as_str())?;
     Some(Principal {
-        actor: format!("oauth:{}", data["client_id"].as_str()?),
-        scopes: data["scope"].as_str()?.to_owned(),
+        actor: format!("oauth:{actor}"),
+        scopes: data["scope"].as_str().unwrap_or_default().to_owned(),
     })
 }
+/// Guards against DNS rebinding: a rebound name arrives with the attacker's
+/// host name, never with `localhost`, an IP literal or the configured address.
+fn allowed_host(s: &AppState, host: &str) -> bool {
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let name = authority.host();
+    if name.eq_ignore_ascii_case("localhost")
+        || name
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok()
+    {
+        return true;
+    }
+    s.config
+        .base_url
+        .as_deref()
+        .and_then(|u| reqwest::Url::parse(u).ok())
+        .is_some_and(|u| {
+            let configured = match (u.host_str(), u.port()) {
+                (Some(h), Some(p)) => format!("{h}:{p}"),
+                (Some(h), None) => h.to_owned(),
+                _ => return false,
+            };
+            configured.eq_ignore_ascii_case(host)
+        })
+}
+
+/// Counts a call against `actor`'s budget of `limit` per minute.
+async fn within_rate(s: &AppState, actor: &str, limit: i64) -> sqlx::Result<bool> {
+    let r = sqlx::query(
+        "INSERT INTO agent_rate(actor,window,calls) VALUES(?,unixepoch()/60,1)
+         ON CONFLICT(actor) DO UPDATE SET calls=CASE WHEN window=excluded.window THEN calls+1 ELSE 1 END,
+           window=excluded.window WHERE window<>excluded.window OR calls<?",
+    )
+    .bind(actor)
+    .bind(limit)
+    .execute(&s.db)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
 pub async fn authorize(s: &AppState, h: &HeaderMap) -> Result<Principal, Response> {
     let denied = || {
         let challenge = oauth(s)
@@ -198,15 +250,7 @@ pub async fn authorize(s: &AppState, h: &HeaderMap) -> Result<Principal, Respons
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let local = host
-        .parse::<axum::http::uri::Authority>()
-        .is_ok_and(|a| matches!(a.host(), "localhost" | "127.0.0.1" | "[::1]"));
-    let remote = s
-        .config
-        .base_url
-        .as_deref()
-        .is_some_and(|u| u.trim_end_matches('/') == format!("https://{host}"));
-    if (!local && !remote) || h.contains_key("origin") {
+    if !allowed_host(s, host) || h.contains_key("origin") {
         return Err(StatusCode::FORBIDDEN.into_response());
     }
     let token = h
@@ -223,12 +267,17 @@ pub async fn authorize(s: &AppState, h: &HeaderMap) -> Result<Principal, Respons
             scopes,
         }
     } else {
+        // Anyone can present an unknown token, so bound the calls it costs
+        // the authorization server before making one.
+        if oauth(s).is_none() {
+            return Err(denied());
+        }
+        if !within_rate(s, "oauth:introspection", 120).await.map_err(|_| denied())? {
+            return Err(StatusCode::TOO_MANY_REQUESTS.into_response());
+        }
         introspect(s, token).await.ok_or_else(denied)?
     };
-    let allowed=sqlx::query("INSERT INTO agent_rate(actor,window,calls) VALUES(?,unixepoch()/60,1)
- ON CONFLICT(actor) DO UPDATE SET calls=CASE WHEN window=excluded.window THEN calls+1 ELSE 1 END,window=excluded.window WHERE window<>excluded.window OR calls<60")
- .bind(&p.actor).execute(&s.db).await.map_err(|_|denied())?.rows_affected();
-    if allowed == 0 {
+    if !within_rate(s, &p.actor, 60).await.map_err(|_| denied())? {
         return Err(StatusCode::TOO_MANY_REQUESTS.into_response());
     }
     if token.starts_with("sm_") {

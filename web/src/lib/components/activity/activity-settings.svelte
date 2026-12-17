@@ -38,12 +38,19 @@
 		'notifications:write': 'Mark notifications read'
 	};
 	const endpoint = $derived(agents?.endpoint ?? (import.meta.env.DEV ? 'http://127.0.0.1:8080/mcp' : location.origin + '/mcp'));
+	// The server accepts MCP calls addressed to localhost, an IP address or BASE_URL
+	// (so a rebound DNS name can't reach it): a host name here needs BASE_URL.
+	const unreachable = $derived.by(() => {
+		if (agents?.endpoint || import.meta.env.DEV) return false;
+		const host = location.hostname.replace(/^\[|\]$/g, '');
+		return host !== 'localhost' && !/^[\d.]+$/.test(host) && !host.includes(':');
+	});
 	async function refresh() {
 		agents = await withToast(() => api().agents());
 	}
 	onMount(() => {
 		void refresh();
-		void withToast(() => api().notifications()).then(f => preferences = f?.preferences);
+		void withToast(() => api().notifications('all', '', 0, 0)).then(f => preferences = f?.preferences);
 	});
 	async function update(action: () => Promise<unknown>) {
 		busy = true;
@@ -100,6 +107,12 @@
 					<code class="break-all">{endpoint}</code>
 					<CopyButton text={() => endpoint} title="Copy endpoint" />
 				</div>
+				{#if unreachable}
+					<p class="text-warning text-sm">
+						MCP clients can't connect through {location.host}. Set BASE_URL on the server to this address, or connect
+						through the server's IP address.
+					</p>
+				{/if}
 				<p class="text-muted-foreground text-sm">Set the Authorization header to Bearer followed by the token. Keep it in your client's secret store.</p>
 				<Button class="justify-self-start" onclick={() => creating = true}>Create agent token</Button>
 			{/if}

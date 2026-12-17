@@ -112,7 +112,7 @@ fn rpc(id: &Value, result: Value) -> Response {
     private(Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response())
 }
 fn error(id: &Value, code: i32, message: &str) -> Response {
-    Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
+    private(Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response())
 }
 pub async fn handle(State(s): State<AppState>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
     let p = match agents::authorize(&s, &headers).await {
@@ -252,7 +252,7 @@ async fn call(s: &AppState, name: &str, id: i64, args: &Value) -> ApiResult<Valu
         "list_notifications" => notifications::feed(s, Default::default()).await?,
         "list_apps" | "get_app" => {
             let mut out = vec![];
-            for a in apps::list(db).await?.into_iter().filter(|a| id == 0 || a.app.id == id) {
+            for a in apps::list_profiles(db).await?.into_iter().filter(|a| id == 0 || a.app.id == id) {
                 let mut profiles = vec![];
                 for p in a.profiles {
                     let mut row = json!({"id":p.id,"name":p.name,"enabled":p.enabled});

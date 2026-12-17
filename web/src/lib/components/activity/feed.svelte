@@ -7,7 +7,7 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Dropdown from '#lib/components/ui/dropdown-menu/index.js';
 	import { api, type Feed } from '#lib/api/client.js';
-	import { onServerEvent } from '#lib/events.js';
+	import { onServerEvent, touchesNotifications } from '#lib/events.js';
 	import { timeAgo } from '#lib/format.js';
 	import { withToast } from '#lib/toast.js';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
@@ -31,7 +31,7 @@
 	};
 
 	$effect(() => onServerEvent(e => {
-		if (e.type !== 'build_log') revision++;
+		if (touchesNotifications(e)) revision++;
 	}));
 	$effect(() => {
 		void revision;

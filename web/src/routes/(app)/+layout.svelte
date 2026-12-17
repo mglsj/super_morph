@@ -3,6 +3,7 @@
 	import { Separator } from '#lib/components/ui/separator/index.js';
 	import NotificationBell from '#lib/components/activity/notification-bell.svelte';
 	import { afterNavigate } from '$app/navigation';
+	import type { Snapshot } from '@sveltejs/kit';
 	import { page } from '$app/state';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { setMode, userPrefersMode } from 'mode-watcher';
@@ -33,7 +34,37 @@
 	let open = $state(initiallyOpen);
 	let content: HTMLDivElement;
 
-	afterNavigate(({ from, to }) => {
+	// Pages scroll inside `content`, not the window, so SvelteKit's own scroll
+	// restoration doesn't apply: keep the position per history entry here.
+	export const snapshot: Snapshot<number> = {
+		capture: () => content?.scrollTop ?? 0,
+		restore: (y) => holdScroll(y, 1500)
+	};
+	/**
+	 * Pages that load data after mounting grow for a moment, and scroll
+	 * anchoring then moves the position: hold it for `ms`, until the reader
+	 * scrolls.
+	 */
+	function holdScroll(y: number, ms: number) {
+		const until = performance.now() + ms;
+		const events = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+		let held = true;
+		const release = () => {
+			held = false;
+			for (const e of events) content?.removeEventListener(e, release);
+		};
+		for (const e of events) content?.addEventListener(e, release, { passive: true });
+		const step = () => {
+			if (!held || !content) return;
+			content.scrollTop = y;
+			if (performance.now() < until) requestAnimationFrame(step);
+			else release();
+		};
+		step();
+	}
+
+	afterNavigate(({ from, to, type }) => {
+		if (type === 'popstate') return;
 		if (to && !to.url.hash && from?.url.pathname !== to.url.pathname) {
 			content.scrollTop = 0;
 		}

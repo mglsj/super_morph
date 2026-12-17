@@ -6,7 +6,7 @@
 	import * as Popover from '#lib/components/ui/popover/index.js';
 	import * as Sheet from '#lib/components/ui/sheet/index.js';
 	import { api } from '#lib/api/client.js';
-	import { onServerEvent } from '#lib/events.js';
+	import { onServerEvent, touchesNotifications } from '#lib/events.js';
 	import Feed from './feed.svelte';
 
 	const mobile = new IsMobile();
@@ -16,15 +16,20 @@
 
 	$effect(() => {
 		let version = 0;
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		async function refresh() {
 			const current = ++version;
-			const result = await api().notifications().catch(() => null);
+			const result = await api().notifications('all', '', 0, 0).catch(() => null);
 			if (current === version && result) unread = result.unread;
 		}
 		void refresh();
-		return onServerEvent(e => {
-			if (e.type !== 'build_log') void refresh();
+		// Changes come in bursts (a finished build, then the notices it settles): fetch once.
+		const off = onServerEvent(e => {
+			if (!touchesNotifications(e)) return;
+			clearTimeout(timer);
+			timer = setTimeout(refresh, 250);
 		});
+		return () => { off(); clearTimeout(timer); };
 	});
 </script>
 

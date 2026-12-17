@@ -15,6 +15,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
+use std::collections::HashSet;
 
 #[derive(FromRow, Serialize, Deserialize)]
 pub struct Preferences {
@@ -64,6 +65,8 @@ pub struct Filter {
     pub view: Option<String>,
     pub q: Option<String>,
     pub offset: Option<i64>,
+    /// Items per page, at most 30. 0 returns only the counts and preferences.
+    pub limit: Option<i64>,
 }
 pub async fn feed(s: &AppState, f: Filter) -> ApiResult<Value> {
     let unread: i64 = sqlx::query_scalar(
@@ -71,13 +74,17 @@ pub async fn feed(s: &AppState, f: Filter) -> ApiResult<Value> {
     )
     .fetch_one(&s.db)
     .await?;
+    let limit = f.limit.unwrap_or(30).clamp(0, 30);
+    if limit == 0 {
+        return Ok(json!({"items":[],"more":false,"unread":unread,"preferences":prefs(s).await?}));
+    }
     let mut rows:Vec<Entry>=sqlx::query_as("SELECT * FROM notifications WHERE
  CASE ? WHEN 'dismissed' THEN dismissed_at IS NOT NULL WHEN 'attention' THEN attention AND resolved_at IS NULL AND dismissed_at IS NULL
  WHEN 'unread' THEN read_at IS NULL AND resolved_at IS NULL AND dismissed_at IS NULL ELSE dismissed_at IS NULL END
- AND instr(lower(title||' '||detail),lower(?))>0 ORDER BY updated_at DESC,id DESC LIMIT 31 OFFSET ?")
- .bind(f.view.unwrap_or_default()).bind(f.q.unwrap_or_default()).bind(f.offset.unwrap_or_default().max(0)).fetch_all(&s.db).await?;
-    let more = rows.len() > 30;
-    rows.truncate(30);
+ AND instr(lower(title||' '||detail),lower(?))>0 ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?")
+ .bind(f.view.unwrap_or_default()).bind(f.q.unwrap_or_default()).bind(limit + 1).bind(f.offset.unwrap_or_default().max(0)).fetch_all(&s.db).await?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
     Ok(json!({"items":rows,"more":more,"unread":unread,"preferences":prefs(s).await?}))
 }
 pub async fn list(_: AdminSession, State(s): State<AppState>, Query(f): Query<Filter>) -> ApiResult<Json<Value>> {
@@ -185,7 +192,10 @@ pub async fn checked(s: &AppState, r: &crate::automation::CheckReport) -> ApiRes
             &format!("auto:{}", r.builds_queued[0]),
             "automatic",
             "Automatic builds queued",
-            &format!("{} profiles", r.builds_queued.len()),
+            &match r.builds_queued.len() {
+                1 => "1 profile".to_owned(),
+                n => format!("{n} profiles"),
+            },
             "/builds",
             false,
         )
@@ -206,12 +216,8 @@ pub async fn checked(s: &AppState, r: &crate::automation::CheckReport) -> ApiRes
     Ok(())
 }
 
-pub async fn reconcile(s: &AppState) -> ApiResult<()> {
-    let p = prefs(s).await?;
-    if !p.updates {
-        clear(s, "desktop").await?;
-    }
-    let mut active = std::collections::HashSet::new();
+/// Raises the notices for current conditions, recording each key in `active`.
+async fn raise(s: &AppState, p: &Preferences, active: &mut HashSet<String>) -> ApiResult<()> {
     macro_rules! notice {
         ($key:expr,$kind:expr,$title:expr,$detail:expr,$href:expr,$attention:expr) => {{
             let key = $key;
@@ -258,7 +264,7 @@ pub async fn reconcile(s: &AppState) -> ApiResult<()> {
             );
         }
     }
-    for a in crate::apps::list(&s.db).await? {
+    for a in crate::apps::list_profiles(&s.db).await? {
         let app = &a.app;
         let href = format!("/apps/{}", app.id);
         if let Some(err) = &app.check_error {
@@ -276,7 +282,19 @@ pub async fn reconcile(s: &AppState) -> ApiResult<()> {
                 true
             );
         }
-        let available = Availability::load(&s.db, app).await?;
+        let available = match Availability::load(&s.db, app).await {
+            Ok(available) => available,
+            Err(e) => {
+                // Keep this app's notices as they are; the others still refresh.
+                tracing::warn!(error=?e,app=app.id,"could not refresh app notifications");
+                for profile in &a.profiles {
+                    for prefix in ["apk", "version", "patches"] {
+                        active.insert(format!("{prefix}:{}", profile.id));
+                    }
+                }
+                continue;
+            }
+        };
         for profile in a.profiles {
             let id = profile.id;
             let sel = match selection::get(s, id).await {
@@ -357,7 +375,29 @@ pub async fn reconcile(s: &AppState) -> ApiResult<()> {
             }
         }
     }
-    let keys:Vec<String>=sqlx::query_scalar("SELECT fingerprint FROM notifications WHERE resolved_at IS NULL AND kind IN ('key','refresh','apk','patches','store','update') AND fingerprint NOT LIKE 'applied:%' AND fingerprint!='desktop'").fetch_all(&s.db).await?;
+    Ok(())
+}
+
+pub async fn reconcile(s: &AppState) -> ApiResult<()> {
+    let p = prefs(s).await?;
+    if !p.updates {
+        clear(s, "desktop").await?;
+    }
+    let mut active = HashSet::new();
+    // Clearing what wasn't raised is only safe after a complete pass; the
+    // resolution and pruning below run either way.
+    let complete = match raise(s, &p, &mut active).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error=?e,"could not refresh notifications");
+            false
+        }
+    };
+    let keys: Vec<String> = if complete {
+        sqlx::query_scalar("SELECT fingerprint FROM notifications WHERE resolved_at IS NULL AND kind IN ('key','refresh','apk','patches','store','update') AND fingerprint NOT LIKE 'applied:%' AND fingerprint!='desktop'").fetch_all(&s.db).await?
+    } else {
+        Vec::new()
+    };
     for key in keys {
         if !active.contains(&key) {
             clear(s, &key).await?

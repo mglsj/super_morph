@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "server",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": ["run", "-p", "supermorph"],
+      "port": 8080
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "pwsh",
+      "runtimeArgs": ["-NoProfile", "-Command", "Set-Location web; bun x vite dev --port 5173 --strictPort"],
+      "port": 5173
+    }
+  ]
+}

@@ -157,7 +157,7 @@ pub async fn add(
     }
     let known = versions::expected_signers(state, &app.package_name).await?;
     if let Err(e) = check_signer(&app, &info.signers, &known, original_name) {
-        let _ = crate::notifications::put(
+        if let Err(err) = crate::notifications::put(
             state,
             &format!("signer:{}", app.id),
             "signer",
@@ -166,7 +166,10 @@ pub async fn add(
             &format!("/apps/{}", app.id),
             true,
         )
-        .await;
+        .await
+        {
+            tracing::warn!(error = ?err, "could not record the signer notice");
+        }
         return Err(e);
     }
 
@@ -224,8 +227,9 @@ pub async fn add(
             return Err(e);
         }
     };
-    let _ = crate::notifications::clear(state, &format!("signer:{}", app.id)).await;
-    state.activity.notify_one();
+    if let Err(e) = crate::notifications::clear(state, &format!("signer:{}", app.id)).await {
+        tracing::warn!(error = ?e, "could not clear the signer notice");
+    }
     load(&state.db, res.last_insert_rowid()).await
 }
 

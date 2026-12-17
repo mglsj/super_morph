@@ -356,6 +356,11 @@ async fn copy_tables(db: &SqlitePool, backup: &Path) -> anyhow::Result<()> {
 /// of another machine. Build records stay (their version codes keep new
 /// builds updates on phones); the next check rebuilds what is enabled.
 async fn tidy_after_restore(db: &mut sqlx::SqliteConnection) -> anyhow::Result<()> {
+    // These builds never ran here: drop the failure notices the build_result
+    // trigger raises for them.
+    let last_notice: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM notifications")
+        .fetch_one(&mut *db)
+        .await?;
     sqlx::query(
         "UPDATE build SET status = ?, error = 'not finished when the backup was made', finished_at = unixepoch()
          WHERE status IN (?, ?)",
@@ -365,6 +370,10 @@ async fn tidy_after_restore(db: &mut sqlx::SqliteConnection) -> anyhow::Result<(
     .bind(BuildStatus::Running)
     .execute(&mut *db)
     .await?;
+    sqlx::query("DELETE FROM notifications WHERE id > ?")
+        .bind(last_notice)
+        .execute(&mut *db)
+        .await?;
     sqlx::query(
         "UPDATE build SET apk_file_id = NULL, artifact_key = NULL, log_key = NULL, icon_key = NULL, fingerprint = NULL",
     )

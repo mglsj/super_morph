@@ -93,6 +93,16 @@
 							{copyResult}
 						</span>
 					</div>
+					{#if repo.address.startsWith('http://')}
+						<!-- F-Droid opens only fdroidrepos:// links and refuses cleartext HTTP to anything but .onion. -->
+						<div class="text-warning flex items-start gap-2 text-sm">
+							<TriangleAlert class="mt-0.5 size-4 shrink-0" />
+							<span>
+								This server uses plain HTTP, which the F-Droid app doesn't accept. Use Droid-ify or Neo Store and
+								paste the address, or serve SuperMorph over HTTPS and set BASE_URL to the HTTPS address.
+							</span>
+						</div>
+					{/if}
 					<div class="text-muted-foreground text-sm">
 						Or add it by hand: <span class="text-foreground font-mono break-all">{repo.address}</span>, and check the
 						fingerprint:

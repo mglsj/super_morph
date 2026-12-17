@@ -91,7 +91,7 @@ pub async fn check(state: &AppState) -> ApiResult<CheckReport> {
         }
     }
 
-    for app in apps::list(&state.db).await? {
+    for app in apps::list_profiles(&state.db).await? {
         if !app.app.apk_source.stores().is_empty() {
             report.apps_checked += 1;
             match check_app(state, app.app.id).await {

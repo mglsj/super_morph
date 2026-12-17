@@ -5,6 +5,15 @@ export type ServerEvent = Event | { type: 'lagged' };
 
 type Handler = (e: ServerEvent) => void;
 
+/**
+ * Whether an event can change the notifications: the server says so, a build
+ * finished (its outcome is recorded with it), or events may have been missed.
+ */
+export const touchesNotifications = (e: ServerEvent) =>
+	e.type === 'notifications' ||
+	e.type === 'lagged' ||
+	(e.type === 'build' && (e.status === 'succeeded' || e.status === 'failed'));
+
 const handlers = new Set<Handler>();
 let source: EventSource | null = null;
 

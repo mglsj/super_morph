@@ -90,8 +90,9 @@ export type AgentSettings = {
 
 /** API calls. Pass SvelteKit's `fetch` from `load` functions. */
 export const api = (fetchFn: Fetch = fetch) => ({
-	notifications: (view = 'all', q = '', offset = 0) =>
-		request<Feed>(fetchFn, 'GET', '/notifications?' + new URLSearchParams({ view, q, offset: String(offset) })),
+	/** `limit` 0 fetches only the unread count and preferences. */
+	notifications: (view = 'all', q = '', offset = 0, limit = 30) =>
+		request<Feed>(fetchFn, 'GET', '/notifications?' + new URLSearchParams({ view, q, offset: String(offset), limit: String(limit) })),
 	changeNotice: (action: string, id?: number) => request<{changed: number}>(fetchFn, 'POST', '/notifications', {action, id}),
 	savePreferences: (p: Preferences) => request<Preferences>(fetchFn, 'PUT', '/notifications/preferences', p),
 	agents: () => request<AgentSettings>(fetchFn, 'GET', '/agents'),

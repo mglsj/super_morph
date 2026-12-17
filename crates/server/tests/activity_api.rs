@@ -11,8 +11,12 @@ use supermorph::notifications;
 use tower::ServiceExt;
 
 async fn rpc(t: &TestApp, token: &str, method: &str, params: Value) -> (StatusCode, Value) {
+    rpc_at(t, "localhost", token, method, params).await
+}
+
+async fn rpc_at(t: &TestApp, host: &str, token: &str, method: &str, params: Value) -> (StatusCode, Value) {
     let req = Request::post("/mcp")
-        .header("host", "localhost")
+        .header("host", host)
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
         .body(Body::from(
@@ -85,8 +89,19 @@ async fn scoped_agents_are_opt_in_audited_expiring_and_revocable() {
         .execute(&t.state.db)
         .await
         .unwrap();
-    t.call("DELETE", "/api/agents/1", None, Some(&c)).await;
+    // A LAN address works without BASE_URL; a host name could be a rebound one.
+    assert_eq!(rpc_at(&t, "192.168.0.19:8080", token, "ping", json!({})).await.0, StatusCode::OK);
+    assert_eq!(rpc_at(&t, "[fd00::1]", token, "ping", json!({})).await.0, StatusCode::OK);
+    assert_eq!(rpc_at(&t, "attacker.example", token, "ping", json!({})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        t.call("DELETE", "/api/agents/1", None, Some(&c)).await.status,
+        StatusCode::OK
+    );
     assert_eq!(rpc(&t, token, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        t.call("DELETE", "/api/agents/99", None, Some(&c)).await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -114,6 +129,8 @@ async fn notifications_are_private_deduplicated_and_preserve_dismissals() {
         .call("GET", "/api/notifications?view=attention&q=failed", None, Some(&c))
         .await;
     assert_eq!(filtered.body["items"].as_array().unwrap().len(), 1);
+    let count = t.call("GET", "/api/notifications?limit=0", None, Some(&c)).await.body;
+    assert_eq!((count["unread"].clone(), count["items"].clone()), (json!(1), json!([])));
     notifications::mark(s, "read_all", None).await.unwrap();
     assert_eq!(feed().await.unwrap()["unread"], 0);
     sqlx::query("UPDATE notifications SET updated_at=0")
@@ -149,10 +166,22 @@ async fn missing_apk_clears_after_upload_and_rebuild_recovers() {
     let before = feed().await.unwrap();
     assert!(before["items"].as_array().unwrap().iter().any(|r| r["kind"] == "apk"));
     let build = || supermorph::builds::enqueue(s, profile, supermorph::builds::BuildTrigger::Manual, None);
+    let mut failed = vec![];
     for _ in 0..2 {
         let b = build().await.unwrap();
         assert_eq!(t.wait_build(b.id, &c).await["status"], "failed");
+        failed.push(b.id);
     }
+    // Pruning the failed build a notice points at keeps the failure open.
+    sqlx::query("DELETE FROM build WHERE id = ?")
+        .bind(failed[1])
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let open = feed().await.unwrap();
+    let failure = open["items"].as_array().unwrap().iter().find(|r| r["kind"] == "failure").unwrap().clone();
+    assert!(failure["resolved_at"].is_null());
+    assert_eq!(failure["href"], format!("/builds/{}", failed[0]));
     assert_eq!(
         feed().await.unwrap()["items"]
             .as_array()

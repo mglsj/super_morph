@@ -89,47 +89,57 @@ pub struct BuiltPatch {
     pub checked: bool,
 }
 
-#[derive(Default, FromRow)]
+#[derive(FromRow)]
 struct PatchReleaseRow {
+    source_name: Option<String>,
+    version: Option<String>,
     built_tag: Option<String>,
     pinned_tag: Option<String>,
     latest_tag: Option<String>,
     check_succeeded: bool,
 }
 
+/// Each bundle of the app's latest successful build with its source's
+/// release state, in one query. A plan without bundles gives a single row of
+/// NULLs, so "no successful build" (no rows) stays distinct from it.
 async fn last_patches(db: &SqlitePool, app_id: i64) -> Result<Option<Vec<BuiltPatch>>> {
-    let plan: Option<(Option<sqlx::types::Json<Vec<builds::PlannedBundle>>>,)> = sqlx::query_as(
-        "SELECT json_extract(b.plan, '$.bundles') FROM build b JOIN profile p ON p.id = b.profile_id
-         WHERE p.app_id = ? AND b.status = 'succeeded' ORDER BY b.finished_at DESC, b.id DESC LIMIT 1",
+    let rows: Vec<PatchReleaseRow> = sqlx::query_as(
+        "WITH plan AS (
+           SELECT b.plan FROM build b JOIN profile p ON p.id = b.profile_id
+           WHERE p.app_id = ? AND b.status = 'succeeded' ORDER BY b.finished_at DESC, b.id DESC LIMIT 1)
+         SELECT json_extract(j.value, '$.source_name') AS source_name,
+                json_extract(j.value, '$.version') AS version,
+                -- Release tags can differ from the version in the bundle manifest.
+                (SELECT bd.tag FROM bundle bd WHERE bd.source_id = s.id
+                   AND bd.sha256 = json_extract(j.value, '$.sha256') ORDER BY bd.fetched_at DESC LIMIT 1) AS built_tag,
+                s.pinned_tag, s.latest_tag,
+                s.id IS NOT NULL AND s.last_error IS NULL AS check_succeeded
+         FROM plan LEFT JOIN json_each(plan.plan, '$.bundles') j
+         LEFT JOIN patch_source s ON s.id = json_extract(j.value, '$.source_id') AND s.enabled = 1
+         ORDER BY j.key",
     )
     .bind(app_id)
-    .fetch_optional(db)
+    .fetch_all(db)
     .await?;
-    let Some((bundles,)) = plan else { return Ok(None) };
+    if rows.is_empty() {
+        return Ok(None);
+    }
     let mut patches = Vec::new();
-    for bundle in bundles.map(|b| b.0).unwrap_or_default() {
-        // Release tags can differ from the version in the bundle manifest.
-        let source = sqlx::query_as::<_, PatchReleaseRow>(
-            "SELECT b.tag AS built_tag, s.pinned_tag, s.latest_tag, s.last_error IS NULL AS check_succeeded
-             FROM patch_source s LEFT JOIN bundle b ON b.source_id = s.id AND b.sha256 = ?
-             WHERE s.id = ? AND s.enabled = 1 ORDER BY b.fetched_at DESC LIMIT 1",
-        )
-        .bind(&bundle.sha256)
-        .bind(bundle.source_id)
-        .fetch_optional(db)
-        .await?
-        .unwrap_or_default();
-        let current = source.built_tag.as_deref().unwrap_or(&bundle.version);
-        let checked = source.check_succeeded && source.latest_tag.is_some();
-        let update_tag = source
+    for row in rows {
+        let (Some(source_name), Some(version)) = (row.source_name, row.version) else {
+            continue;
+        };
+        let current = row.built_tag.as_deref().unwrap_or(&version);
+        let checked = row.check_succeeded && row.latest_tag.is_some();
+        let update_tag = row
             .pinned_tag
             .into_iter()
-            .chain(source.latest_tag)
+            .chain(row.latest_tag)
             .filter(|t| crate::sources::compare_tags(t, current).is_gt())
             .max_by(|a, b| crate::sources::compare_tags(a, b));
         patches.push(BuiltPatch {
-            source_name: bundle.source_name,
-            version: bundle.version,
+            source_name,
+            version,
             update_tag,
             checked,
         });
@@ -197,27 +207,37 @@ pub(crate) async fn load(db: &SqlitePool, id: i64) -> Result<App> {
         .ok_or(ApiError::NotFound)
 }
 
-async fn view(db: &SqlitePool, app: App) -> Result<AppView> {
+async fn view(db: &SqlitePool, app: App, with_patches: bool) -> Result<AppView> {
     Ok(AppView {
-        last_patches: last_patches(db, app.id).await?,
+        last_patches: if with_patches { last_patches(db, app.id).await? } else { None },
         profiles: profiles::list_for_app(db, app.id).await?,
         app,
     })
 }
 
+/// Every app with its profiles and last built patches, for the apps page.
 pub async fn list(db: &SqlitePool) -> Result<Vec<AppView>> {
+    list_with(db, true).await
+}
+
+/// Every app with its profiles; `last_patches` is left out (None).
+pub async fn list_profiles(db: &SqlitePool) -> Result<Vec<AppView>> {
+    list_with(db, false).await
+}
+
+async fn list_with(db: &SqlitePool, with_patches: bool) -> Result<Vec<AppView>> {
     let rows: Vec<App> = sqlx::query_as(select_apps!("ORDER BY name COLLATE NOCASE"))
         .fetch_all(db)
         .await?;
     let mut out = Vec::with_capacity(rows.len());
     for app in rows {
-        out.push(view(db, app).await?);
+        out.push(view(db, app, with_patches).await?);
     }
     Ok(out)
 }
 
 pub async fn get(db: &SqlitePool, id: i64) -> Result<AppView> {
-    view(db, load(db, id).await?).await
+    view(db, load(db, id).await?, true).await
 }
 
 /// Apps the enabled patch sources have patches for.
